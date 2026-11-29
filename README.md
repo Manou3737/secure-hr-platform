@@ -11,7 +11,7 @@ The platform centralizes HR operations while enforcing role-based access control
 - **Data Isolation:** Department-level access restrictions for HR managers and employee-level access for employees.
 - **Data Protection:** Protection of sensitive employee information, including encrypted bank account data.
 - **Secure Document Management:** Controlled document access, verification workflows, and antivirus scanning with ClamAV.
-- **Security Monitoring:** Security-related event logging and access monitoring.
+- **Security Event Logging:** Logging of security-related application events and access-control activities.
 - **API Security:** Input validation, permission enforcement, and security-focused automated tests.
 
 ## 👥 HR Management Modules
