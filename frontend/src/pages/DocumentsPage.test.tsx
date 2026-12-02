@@ -31,6 +31,7 @@ vi.mock('../api/documentService', () => ({
 const document: HRDocument = {
   id: '550e8400-e29b-41d4-a716-446655440000',
   employee: 12,
+  folder: null,
   title: 'Identity document',
   document_type: 'IDENTITY_DOCUMENT',
   original_filename: 'identity.pdf',
@@ -250,6 +251,106 @@ describe('DocumentsPage', () => {
       })
     })
   })
+
+
+  it('displays upload progress reported by the document service', async () => {
+    let completeUpload: ((value: HRDocument) => void) | undefined
+
+    vi.mocked(createDocument).mockImplementation(
+      (_data, onUploadProgress) =>
+        new Promise<HRDocument>((resolve) => {
+          completeUpload = resolve
+          onUploadProgress?.(45)
+        }),
+    )
+
+    const file = new File(
+      ['employee document content'],
+      'identity.pdf',
+      { type: 'application/pdf' },
+    )
+
+    renderDocumentsPage('EMPLOYEE')
+
+    await screen.findByText('Identity document')
+
+    fireEvent.change(screen.getByLabelText('Document title'), {
+      target: { value: 'My identity document' },
+    })
+
+    fireEvent.change(screen.getByLabelText('Document type'), {
+      target: { value: 'IDENTITY_DOCUMENT' },
+    })
+
+    const fileInput = screen.getByLabelText(/File \(PDF/)
+
+    fireEvent.change(fileInput, {
+      target: { files: [file] },
+    })
+
+    fireEvent.submit(fileInput.closest('form')!)
+
+    expect(await screen.findByText('45%')).toBeInTheDocument()
+
+    expect(
+      screen.getByRole('progressbar', {
+        name: 'Upload progress',
+      }),
+    ).toHaveAttribute('value', '45')
+
+    completeUpload?.(document)
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Upload document' }),
+      ).toBeEnabled()
+    })
+  })
+
+
+  it('displays a safe message when document upload is forbidden', async () => {
+    const error = {
+      isAxiosError: true,
+      response: {
+        status: 403,
+      },
+    }
+
+    vi.mocked(createDocument).mockRejectedValue(error)
+
+    const file = new File(
+      ['employee document content'],
+      'identity.pdf',
+      { type: 'application/pdf' },
+    )
+
+    renderDocumentsPage('EMPLOYEE')
+
+    await screen.findByText('Identity document')
+
+    fireEvent.change(screen.getByLabelText('Document title'), {
+      target: { value: 'My identity document' },
+    })
+
+    fireEvent.change(screen.getByLabelText('Document type'), {
+      target: { value: 'IDENTITY_DOCUMENT' },
+    })
+
+    const fileInput = screen.getByLabelText(/File \(PDF/)
+
+    fireEvent.change(fileInput, {
+      target: { files: [file] },
+    })
+
+    fireEvent.submit(fileInput.closest('form')!)
+
+    expect(
+      await screen.findByText(
+        'You do not have permission to upload this document.',
+      ),
+    ).toBeInTheDocument()
+  })
+
 
   it('rejects unsupported file extensions', async () => {
     const file = new File(

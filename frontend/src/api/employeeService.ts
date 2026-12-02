@@ -5,7 +5,10 @@ export interface EmployeeProfile {
   user: number
   employee_id: string
   department: number
+  department_name: string
   position: number
+  position_title: string
+  site: number | null
   phone: string
   hire_date: string
   date_of_birth: string | null
@@ -51,6 +54,7 @@ export async function getEmployees(
 
   return response.data
 }
+
 export async function getEmployeeById(
   id: number,
 ): Promise<EmployeeProfile> {

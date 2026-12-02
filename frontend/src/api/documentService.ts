@@ -23,6 +23,7 @@ export interface HRDocument {
   id: string
   employee: number
   title: string
+  folder: number | null
   document_type: DocumentType
   original_filename: string
   mime_type: string
@@ -46,6 +47,8 @@ export interface DocumentListParams {
   document_type?: DocumentType
   status?: DocumentStatus
   ordering?: string
+  search?: string
+    folder?: number
 }
 
 export interface CreateDocumentData {
@@ -56,6 +59,8 @@ export interface CreateDocumentData {
   expires_at?: string
 }
 
+export type UploadProgressCallback = (progress: number) => void
+
 export interface UpdateDocumentData {
   title?: string
   document_type?: DocumentType
@@ -63,10 +68,28 @@ export interface UpdateDocumentData {
   metadata?: Record<string, unknown>
 }
 
-// Version and review response structures are intentionally
-// kept flexible until their serializers are inspected.
-export type DocumentVersion = Record<string, unknown>
-export type DocumentReview = Record<string, unknown>
+export interface DocumentVersion {
+  id: string | number
+  document: string | number
+  version_number: number
+  original_filename: string
+  folder?: number
+  mime_type: string
+  size_bytes: number
+  checksum_sha256: string
+  created_by: number
+  created_at: string
+}
+
+export interface DocumentReview {
+  id: string | number
+  document: string | number
+  version: string | number | null
+  reviewer: number
+  decision: string
+  comment: string
+  reviewed_at: string
+}
 
 const DOCUMENTS_URL = '/employees/hr-documents/'
 
@@ -109,35 +132,47 @@ export async function getDocumentById(
  * HR roles must provide employee.
  * EMPLOYEE accounts are associated with their own profile by the backend.
  */
-export async function createDocument(
-  data: CreateDocumentData,
-): Promise<HRDocument> {
-  const formData = new FormData()
+ export async function createDocument(
+   data: CreateDocumentData,
+   onUploadProgress?: UploadProgressCallback,
+ ): Promise<HRDocument> {
+   const formData = new FormData()
 
-  formData.append('title', data.title)
-  formData.append('document_type', data.document_type)
-  formData.append('document_file', data.document_file)
+   formData.append('title', data.title)
+   formData.append('document_type', data.document_type)
+   formData.append('document_file', data.document_file)
 
-  if (data.employee !== undefined) {
-    formData.append('employee', String(data.employee))
-  }
+   if (data.employee !== undefined) {
+     formData.append('employee', String(data.employee))
+   }
 
-  if (data.expires_at) {
-    formData.append('expires_at', data.expires_at)
-  }
+   if (data.expires_at) {
+     formData.append('expires_at', data.expires_at)
+   }
 
-  const response = await api.post<HRDocument>(
-    DOCUMENTS_URL,
-    formData,
-    {
-      headers: {
-        'Content-Type': undefined,
-      },
-    },
-  )
+   const response = await api.post<HRDocument>(
+     DOCUMENTS_URL,
+     formData,
+     {
+       headers: {
+         'Content-Type': undefined,
+       },
+       onUploadProgress: (event) => {
+         if (!onUploadProgress || !event.total) {
+           return
+         }
 
-  return response.data
-}
+         const progress = Math.round(
+           (event.loaded * 100) / event.total,
+         )
+
+         onUploadProgress(Math.min(progress, 100))
+       },
+     },
+   )
+
+   return response.data
+ }
 
 /**
  * Update document metadata.
@@ -190,25 +225,35 @@ export async function getDocumentVersions(
 /**
  * Upload a new immutable document version.
  */
-export async function createDocumentVersion(
-  id: string,
-  file: File,
-): Promise<DocumentVersion> {
-  const formData = new FormData()
-  formData.append('file', file)
+ export async function createDocumentVersion(
+   id: string,
+   file: File,
+   onUploadProgress?: UploadProgressCallback,
+ ): Promise<DocumentVersion> {
+   const formData = new FormData()
+   formData.append('file', file)
 
-  const response = await api.post<DocumentVersion>(
-    `${DOCUMENTS_URL}${encodeURIComponent(id)}/create-version/`,
-    formData,
-    {
-      headers: {
-        'Content-Type': undefined,
-      },
-    },
-  )
+   const response = await api.post<DocumentVersion>(
+     `${DOCUMENTS_URL}${encodeURIComponent(id)}/create-version/`,
+     formData,
+     {
+       headers: {
+         'Content-Type': undefined,
+       },
+       onUploadProgress: (event) => {
+         if (!onUploadProgress || !event.total) return
 
-  return response.data
-}
+         const progress = Math.round(
+           (event.loaded * 100) / event.total,
+         )
+
+         onUploadProgress(Math.min(progress, 100))
+       },
+     },
+   )
+
+   return response.data
+ }
 
 /**
  * Retrieve document review history.

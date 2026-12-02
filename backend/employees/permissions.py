@@ -625,3 +625,41 @@ class DashboardPermission(BasePermission):
             and user.role in self.ALLOWED_ROLES
             and request.method in ("GET", "HEAD", "OPTIONS")
         )
+
+
+class DocumentFolderPermission(BasePermission):
+    """Restrict document folder management to HR administrators."""
+
+    READ_ROLES = {
+        "SUPER_ADMIN",
+        "HR_ADMIN",
+        "HR_MANAGER",
+        "EMPLOYEE",
+    }
+
+    WRITE_ROLES = {
+        "SUPER_ADMIN",
+        "HR_ADMIN",
+    }
+
+    def has_permission(self, request, view):
+        user = request.user
+
+        if not (
+            user
+            and user.is_authenticated
+            and user.is_active
+        ):
+            return False
+
+        if view.action in ("list", "retrieve"):
+            return user.role in self.READ_ROLES
+
+        if view.action in (
+            "create",
+            "update",
+            "partial_update",
+        ):
+            return user.role in self.WRITE_ROLES
+
+        return False

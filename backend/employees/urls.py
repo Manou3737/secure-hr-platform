@@ -13,6 +13,7 @@ from .views import (
     OnboardingTaskViewSet,
     DocumentAccessLogViewSet,
     DashboardView,
+    DocumentFolderViewSet,
 )
 
 router = DefaultRouter()
@@ -57,6 +58,11 @@ router.register(
     basename="document-access-log",
 )
 router.register(
+    "document-folders",
+    DocumentFolderViewSet,
+    basename="document-folder",
+)
+router.register(
     "",
     EmployeeProfileViewSet,
     basename="employee",
@@ -71,6 +77,7 @@ router.register(
     OnboardingTaskViewSet,
     basename="onboarding-task",
 )
+
 urlpatterns = [
     path(
         "dashboard/",

@@ -106,13 +106,15 @@ export default function EmployeesPage() {
     },
     {
       key: 'department',
-      header: 'Department ID',
-      render: (employee) => employee.department,
+      header: 'Department',
+      render: (employee) =>
+        employee.department_name || `Department #${employee.department}`,
     },
     {
       key: 'position',
-      header: 'Position ID',
-      render: (employee) => employee.position,
+      header: 'Position',
+      render: (employee) =>
+        employee.position_title || `Position #${employee.position}`,
     },
     {
       key: 'hire_date',

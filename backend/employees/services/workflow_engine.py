@@ -12,7 +12,9 @@ from employees.models import (
 from employees.services.onboarding_notifications import (
     OnboardingNotificationService,
 )
-
+from employees.services.onboarding_permissions import (
+    OnboardingPermissionService,
+)
 User = get_user_model()
 
 WORKFLOW_ROLES = {
@@ -73,6 +75,10 @@ class WorkflowEngine:
                 .select_related("journey")
                 .get(pk=task_id)
             )
+            if not OnboardingPermissionService.can_view_task(actor, task):
+                raise ValidationError(
+                    {"task": "You are not authorized to transition this task."}
+                )
         except OnboardingTask.DoesNotExist:
             raise ValidationError(
                 {"task": "The onboarding task does not exist."}

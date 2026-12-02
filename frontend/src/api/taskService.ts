@@ -34,6 +34,7 @@ export interface TaskFilters {
   status?: TaskStatus
   priority?: TaskPriority
   assigned_to?: number
+  journey?: string
   ordering?: string
 }
 

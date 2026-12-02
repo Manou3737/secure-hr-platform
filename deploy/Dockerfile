@@ -22,6 +22,7 @@ RUN pip install --no-cache-dir --require-hashes -r /app/requirements.lock
 COPY backend/ /app/
 COPY deploy/retention_scheduler.py /app/retention_scheduler.py
 COPY deploy/notification_scheduler.py /app/notification_scheduler.py
+COPY deploy/antivirus_scheduler.py /app/antivirus_scheduler.py
 
 # Créer les répertoires nécessaires
 RUN mkdir -p /app/logs /app/staticfiles

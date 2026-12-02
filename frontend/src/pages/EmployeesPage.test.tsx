@@ -31,7 +31,10 @@ const employee: EmployeeProfile = {
   user: 10,
   employee_id: 'EMP-001',
   department: 2,
+  department_name: 'Engineering',
   position: 3,
+  position_title: 'Developer',
+  site: null,
   phone: '5551234567',
   hire_date: '2025-01-15',
   date_of_birth: null,
@@ -105,9 +108,11 @@ describe('EmployeesPage', () => {
       screen.getByRole('link', { name: 'EMP-001' }),
     ).toHaveAttribute('href', '/employees/1')
     expect(screen.getByText('10')).toBeInTheDocument()
-    expect(screen.getByText('2')).toBeInTheDocument()
-    expect(screen.getByText('3')).toBeInTheDocument()
+    expect(screen.getByRole('cell', { name: 'Engineering' })).toBeInTheDocument()
+    expect(screen.getByText('Developer')).toBeInTheDocument()
     expect(screen.getByText('2025-01-15')).toBeInTheDocument()
+    expect(screen.queryByText('Department ID')).not.toBeInTheDocument()
+    expect(screen.queryByText('Position ID')).not.toBeInTheDocument()
 
     expect(getEmployees).toHaveBeenCalledWith({
       page: 1,

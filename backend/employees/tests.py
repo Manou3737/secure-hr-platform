@@ -48,6 +48,7 @@ from .models import (
     Position,
     Site,
     HRDocument,
+    DocumentFolder,
     DocumentVersion,
     DocumentReview,
     DocumentAccessLog,
@@ -524,6 +525,8 @@ class EmployeeProfileSerializerTests(TestCase):
             "user",
             "employee_id",
             "department",
+            "department_name",
+            "position_title",
             "position",
             "site",
             "phone",
@@ -606,6 +609,18 @@ class EmployeeProfileSerializerTests(TestCase):
 
         self.assertFalse(serializer.is_valid())
         self.assertIn("site", serializer.errors)
+
+    def test_serializer_returns_department_and_position_names(self):
+        serializer = EmployeeProfileSerializer(self.profile)
+
+        self.assertEqual(
+            serializer.data["department_name"],
+            "Engineering",
+        )
+        self.assertEqual(
+            serializer.data["position_title"],
+            "Software Engineer",
+        )
 
 class EmployeeProfileRBACAPITests(TestCase):
     """Tests for employee API role-based access control."""
@@ -6890,6 +6905,172 @@ class PrivateHRDocumentStorageTests(TestCase):
         ):
             storage.url("hr-documents/test.pdf")
 
+class DocumentScanRetryServiceTests(TestCase):
+    """Tests for retrying pending HR document antivirus scans."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            email="scan-retry@example.com",
+            name="Scan Retry User",
+            password="TestPass123!",
+        )
+
+        department = Department.objects.create(
+            name="Scan Retry Department",
+            code="SCAN",
+        )
+        position = Position.objects.create(
+            title="Scan Retry Employee",
+            department=department,
+        )
+        profile = EmployeeProfile.objects.create(
+            user=self.user,
+            employee_id="SCAN-001",
+            department=department,
+            position=position,
+            hire_date=date(2026, 1, 15),
+        )
+
+        self.document = HRDocument.objects.create(
+            employee=profile,
+            title="Pending Scan Contract",
+            document_type=HRDocument.DocumentType.EMPLOYMENT_CONTRACT,
+            original_filename="pending-contract.pdf",
+            storage_key="hr-documents/scan-retry/pending-contract.pdf",
+            mime_type="application/pdf",
+            size_bytes=1024,
+            uploaded_by=self.user,
+            status=HRDocument.Status.PENDING_SCAN,
+        )
+
+    @patch("employees.services.document_scan_retry.scan_uploaded_file")
+    @patch("employees.services.document_scan_retry.hr_document_storage.open")
+    def test_clean_document_moves_to_pending_review(
+        self, mock_open, mock_scan
+    ):
+        from employees.services.document_scan_retry import (
+            DocumentScanRetryService,
+        )
+        from unittest.mock import mock_open as mocked_file
+
+        mock_open.return_value = mocked_file(read_data=b"%PDF-test")()
+
+        summary = DocumentScanRetryService.process_pending_documents()
+
+        self.document.refresh_from_db()
+
+        self.assertEqual(
+            self.document.status,
+            HRDocument.Status.PENDING_REVIEW,
+        )
+        self.assertEqual(summary["clean"], 1)
+        self.assertEqual(summary["failed"], 0)
+        mock_scan.assert_called_once()
+
+    @patch(
+        "employees.services.document_scan_retry.quarantine_hr_document",
+        return_value="hr-document-quarantine/infected.pdf",
+    )
+    @patch("employees.services.document_scan_retry.scan_uploaded_file")
+    @patch("employees.services.document_scan_retry.hr_document_storage.open")
+    def test_infected_document_is_quarantined(
+        self, mock_open, mock_scan, mock_quarantine
+    ):
+        from employees.antivirus import MalwareDetected
+        from employees.services.document_scan_retry import (
+            DocumentScanRetryService,
+        )
+        from unittest.mock import mock_open as mocked_file
+
+        mock_open.return_value = mocked_file(read_data=b"%PDF-test")()
+        mock_scan.side_effect = MalwareDetected("Test malware")
+
+        summary = DocumentScanRetryService.process_pending_documents()
+
+        self.document.refresh_from_db()
+
+        self.assertEqual(
+            self.document.status,
+            HRDocument.Status.QUARANTINED,
+        )
+        self.assertEqual(
+            self.document.storage_key,
+            "hr-document-quarantine/infected.pdf",
+        )
+        self.assertEqual(summary["quarantined"], 1)
+        mock_quarantine.assert_called_once()
+
+    @patch("employees.services.document_scan_retry.scan_uploaded_file")
+    @patch("employees.services.document_scan_retry.hr_document_storage.open")
+    def test_unavailable_antivirus_keeps_document_pending(
+        self, mock_open, mock_scan
+    ):
+        from employees.antivirus import AntivirusUnavailable
+        from employees.services.document_scan_retry import (
+            DocumentScanRetryService,
+        )
+        from unittest.mock import mock_open as mocked_file
+
+        mock_open.return_value = mocked_file(read_data=b"%PDF-test")()
+        mock_scan.side_effect = AntivirusUnavailable("Scanner unavailable")
+
+        summary = DocumentScanRetryService.process_pending_documents()
+
+        self.document.refresh_from_db()
+
+        self.assertEqual(
+            self.document.status,
+            HRDocument.Status.PENDING_SCAN,
+        )
+        self.assertEqual(summary["unavailable"], 1)
+
+    @patch("employees.services.document_scan_retry.hr_document_storage.open")
+    def test_storage_error_keeps_document_pending(self, mock_open):
+        from employees.services.document_scan_retry import (
+            DocumentScanRetryService,
+        )
+
+        mock_open.side_effect = OSError("Storage unavailable")
+
+        summary = DocumentScanRetryService.process_pending_documents()
+
+        self.document.refresh_from_db()
+
+        self.assertEqual(
+            self.document.status,
+            HRDocument.Status.PENDING_SCAN,
+        )
+        self.assertEqual(summary["failed"], 1)
+
+    @patch("employees.services.document_scan_retry.scan_uploaded_file")
+    @patch("employees.services.document_scan_retry.hr_document_storage.open")
+    def test_status_change_during_scan_is_not_overwritten(
+        self, mock_open, mock_scan
+    ):
+        from employees.services.document_scan_retry import (
+            DocumentScanRetryService,
+        )
+        from unittest.mock import mock_open as mocked_file
+
+        mock_open.return_value = mocked_file(read_data=b"%PDF-test")()
+
+        def change_status_during_scan(uploaded_file):
+            HRDocument.objects.filter(pk=self.document.pk).update(
+                status=HRDocument.Status.REJECTED,
+            )
+
+        mock_scan.side_effect = change_status_during_scan
+
+        summary = DocumentScanRetryService.process_pending_documents()
+
+        self.document.refresh_from_db()
+
+        self.assertEqual(
+            self.document.status,
+            HRDocument.Status.REJECTED,
+        )
+        self.assertEqual(summary["clean"], 0)
+
 class HRDocumentSerializerTests(TestCase):
     """Tests for secure HR document serialization."""
 
@@ -8370,6 +8551,54 @@ class HRDocumentRBACAPITests(TestCase):
 
         self.assertEqual(response.status_code, 404)
 
+    def test_hr_admin_and_super_admin_can_filter_documents_by_employee(self):
+        for user in (self.hr_admin, self.super_admin):
+            with self.subTest(role=user.role):
+                self.authenticate(user)
+
+                response = self.client.get(
+                    self.url,
+                    {"employee": self.foreign_profile.pk},
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_200_OK,
+                )
+                self.assertEqual(response.data["count"], 1)
+                self.assertEqual(
+                    response.data["results"][0]["id"],
+                    str(self.foreign_document.pk),
+                )
+
+    def test_hr_manager_document_filter_respects_department_scope(self):
+        self.authenticate(self.hr_manager)
+
+        response = self.client.get(
+            self.url,
+            {"employee": self.foreign_profile.pk},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(response.data["count"], 0)
+
+    def test_employee_document_filter_cannot_access_another_profile(self):
+        self.authenticate(self.employee)
+
+        response = self.client.get(
+            self.url,
+            {"employee": self.other_profile.pk},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(response.data["count"], 0)
+
 class DocumentAccessServiceTests(TestCase):
     """Unit tests for HR document access rules."""
 
@@ -9448,7 +9677,47 @@ class TaskAssignmentServiceTests(TestCase):
             position=position,
             hire_date=date.today(),
         )
+        self.manager = User.objects.create_user(
+            email="assignment-manager@example.com",
+            name="Assignment Manager",
+            password="TestPassword123!",
+            role="HR_MANAGER",
+            is_active=True,
+        )
 
+        EmployeeProfile.objects.create(
+            user=self.manager,
+            employee_id="ASSIGN-004",
+            department=department,
+            position=position,
+            hire_date=date.today(),
+        )
+
+        self.other_department = Department.objects.create(
+            name="Assignment Finance",
+            code="ASSIGN-FIN",
+        )
+
+        self.other_position = Position.objects.create(
+            title="Finance Specialist",
+            department=self.other_department,
+        )
+
+        self.other_employee_user = User.objects.create_user(
+            email="assignment-other-employee@example.com",
+            name="Assignment Other Employee",
+            password="TestPassword123!",
+            role="EMPLOYEE",
+            is_active=True,
+        )
+
+        other_employee = EmployeeProfile.objects.create(
+            user=self.other_employee_user,
+            employee_id="ASSIGN-005",
+            department=self.other_department,
+            position=self.other_position,
+            hire_date=date.today(),
+        )
         template = OnboardingTemplate.objects.create(
             name="Assignment test template",
             description="Template for assignment tests",
@@ -9481,6 +9750,14 @@ class TaskAssignmentServiceTests(TestCase):
         )
 
         self.task = journey.tasks.get()
+
+        other_journey = OnboardingService.create_journey(
+            employee_id=other_employee.pk,
+            template_id=template.pk,
+            created_by=self.admin,
+        )
+
+        self.other_task = other_journey.tasks.get()
 
     def test_assign_task_to_active_user(self):
         from employees.services.task_assignment import TaskAssignmentService
@@ -9693,6 +9970,81 @@ class TaskAssignmentServiceTests(TestCase):
 
         self.assertEqual(logs_after, logs_before)
 
+    def test_hr_manager_can_assign_task_in_own_department(self):
+        from employees.services.task_assignment import TaskAssignmentService
+
+        task = TaskAssignmentService.assign_task(
+            task_id=self.task.pk,
+            assigned_to_id=self.assignee.pk,
+            actor=self.manager,
+        )
+
+        self.assertEqual(task.assigned_to_id, self.assignee.pk)
+
+    def test_hr_manager_cannot_assign_task_outside_department(self):
+        from django.core.exceptions import ValidationError
+        from employees.services.task_assignment import TaskAssignmentService
+
+        with self.assertRaises(ValidationError):
+            TaskAssignmentService.assign_task(
+                task_id=self.other_task.pk,
+                assigned_to_id=self.assignee.pk,
+                actor=self.manager,
+            )
+
+        self.other_task.refresh_from_db()
+        self.assertIsNone(self.other_task.assigned_to_id)
+
+    def test_hr_manager_cannot_assign_cross_department_employee(self):
+        from django.core.exceptions import ValidationError
+        from employees.services.task_assignment import TaskAssignmentService
+
+        with self.assertRaises(ValidationError):
+            TaskAssignmentService.assign_task(
+                task_id=self.task.pk,
+                assigned_to_id=self.other_employee_user.pk,
+                actor=self.manager,
+            )
+
+        self.task.refresh_from_db()
+        self.assertIsNone(self.task.assigned_to_id)
+
+    def test_hr_manager_without_profile_cannot_assign_task(self):
+        from django.core.exceptions import ValidationError
+        from django.contrib.auth import get_user_model
+        from employees.services.task_assignment import TaskAssignmentService
+
+        User = get_user_model()
+
+        manager_without_profile = User.objects.create_user(
+            email="assignment-manager-no-profile@example.com",
+            name="Manager Without Profile",
+            password="TestPassword123!",
+            role="HR_MANAGER",
+            is_active=True,
+        )
+
+        with self.assertRaises(ValidationError):
+            TaskAssignmentService.assign_task(
+                task_id=self.task.pk,
+                assigned_to_id=self.assignee.pk,
+                actor=manager_without_profile,
+            )
+
+        self.task.refresh_from_db()
+        self.assertIsNone(self.task.assigned_to_id)
+
+    def test_hr_admin_can_assign_task_outside_department(self):
+        from employees.services.task_assignment import TaskAssignmentService
+
+        task = TaskAssignmentService.assign_task(
+            task_id=self.other_task.pk,
+            assigned_to_id=self.assignee.pk,
+            actor=self.admin,
+        )
+
+        self.assertEqual(task.assigned_to_id, self.assignee.pk)
+
 class WorkflowEngineTests(TestCase):
     """Tests for onboarding workflow task transitions."""
 
@@ -9749,6 +10101,48 @@ class WorkflowEngineTests(TestCase):
             hire_date=date.today(),
         )
 
+        self.manager = User.objects.create_user(
+            email="workflow-manager@example.com",
+            name="Workflow Manager",
+            password="TestPassword123!",
+            role="HR_MANAGER",
+            is_active=True,
+        )
+
+        EmployeeProfile.objects.create(
+            user=self.manager,
+            employee_id="WFLOW-002",
+            department=self.department,
+            position=self.position,
+            hire_date=date.today(),
+        )
+
+        self.other_department = Department.objects.create(
+            name="Workflow Finance",
+            code="WFLOW-FIN",
+        )
+
+        self.other_position = Position.objects.create(
+            title="Finance Specialist",
+            department=self.other_department,
+        )
+
+        self.other_employee_user = User.objects.create_user(
+            email="workflow-other-employee@example.com",
+            name="Workflow Other Employee",
+            password="TestPassword123!",
+            role="EMPLOYEE",
+            is_active=True,
+        )
+
+        self.other_employee = EmployeeProfile.objects.create(
+            user=self.other_employee_user,
+            employee_id="WFLOW-003",
+            department=self.other_department,
+            position=self.other_position,
+            hire_date=date.today(),
+        )
+
         self.template = OnboardingTemplate.objects.create(
             name="Workflow test template",
             description="Template for workflow engine tests",
@@ -9781,6 +10175,14 @@ class WorkflowEngineTests(TestCase):
         )
 
         self.task = self.journey.tasks.get()
+
+        self.other_journey = OnboardingService.create_journey(
+            employee_id=self.other_employee.pk,
+            template_id=self.template.pk,
+            created_by=self.admin,
+        )
+
+        self.other_task = self.other_journey.tasks.get()
 
     def test_pending_task_can_start(self):
         from employees.models import OnboardingTask
@@ -10010,6 +10412,124 @@ class WorkflowEngineTests(TestCase):
                 target_status=OnboardingTask.Status.IN_PROGRESS,
                 actor=self.admin,
             )
+
+    def test_hr_manager_can_transition_task_in_own_department(self):
+        from employees.models import OnboardingTask
+        from employees.services.workflow_engine import WorkflowEngine
+
+        task = WorkflowEngine.transition_task(
+            task_id=self.task.pk,
+            target_status=OnboardingTask.Status.IN_PROGRESS,
+            actor=self.manager,
+        )
+
+        self.assertEqual(
+            task.status,
+            OnboardingTask.Status.IN_PROGRESS,
+        )
+
+    def test_hr_manager_cannot_transition_task_outside_department(self):
+        from django.core.exceptions import ValidationError
+        from employees.models import (
+            OnboardingTask,
+            WorkflowExecutionLog,
+        )
+        from employees.services.workflow_engine import WorkflowEngine
+
+        logs_before = WorkflowExecutionLog.objects.filter(
+            task=self.other_task,
+        ).count()
+
+        with self.assertRaises(ValidationError):
+            WorkflowEngine.transition_task(
+                task_id=self.other_task.pk,
+                target_status=OnboardingTask.Status.IN_PROGRESS,
+                actor=self.manager,
+            )
+
+        self.other_task.refresh_from_db()
+
+        self.assertEqual(
+            self.other_task.status,
+            OnboardingTask.Status.PENDING,
+        )
+        self.assertEqual(
+            WorkflowExecutionLog.objects.filter(
+                task=self.other_task,
+            ).count(),
+            logs_before,
+        )
+
+    def test_hr_manager_without_profile_cannot_transition_task(self):
+        from django.core.exceptions import ValidationError
+        from django.contrib.auth import get_user_model
+        from employees.models import OnboardingTask
+        from employees.services.workflow_engine import WorkflowEngine
+
+        User = get_user_model()
+
+        manager_without_profile = User.objects.create_user(
+            email="workflow-manager-no-profile@example.com",
+            name="Workflow Manager Without Profile",
+            password="TestPassword123!",
+            role="HR_MANAGER",
+            is_active=True,
+        )
+
+        with self.assertRaises(ValidationError):
+            WorkflowEngine.transition_task(
+                task_id=self.task.pk,
+                target_status=OnboardingTask.Status.IN_PROGRESS,
+                actor=manager_without_profile,
+            )
+
+        self.task.refresh_from_db()
+
+        self.assertEqual(
+            self.task.status,
+            OnboardingTask.Status.PENDING,
+        )
+
+    def test_hr_admin_can_transition_task_outside_department(self):
+        from employees.models import OnboardingTask
+        from employees.services.workflow_engine import WorkflowEngine
+
+        task = WorkflowEngine.transition_task(
+            task_id=self.other_task.pk,
+            target_status=OnboardingTask.Status.IN_PROGRESS,
+            actor=self.admin,
+        )
+
+        self.assertEqual(
+            task.status,
+            OnboardingTask.Status.IN_PROGRESS,
+        )
+
+    def test_super_admin_can_transition_task_outside_department(self):
+        from django.contrib.auth import get_user_model
+        from employees.models import OnboardingTask
+        from employees.services.workflow_engine import WorkflowEngine
+
+        User = get_user_model()
+
+        super_admin = User.objects.create_user(
+            email="workflow-super-admin@example.com",
+            name="Workflow Super Admin",
+            password="TestPassword123!",
+            role="SUPER_ADMIN",
+            is_active=True,
+        )
+
+        task = WorkflowEngine.transition_task(
+            task_id=self.other_task.pk,
+            target_status=OnboardingTask.Status.IN_PROGRESS,
+            actor=super_admin,
+        )
+
+        self.assertEqual(
+            task.status,
+            OnboardingTask.Status.IN_PROGRESS,
+        )
 
 class OnboardingNotificationServiceTests(TestCase):
     """Tests for onboarding task email notifications."""
@@ -11075,6 +11595,168 @@ class OnboardingRBACAPITests(TestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_hr_admin_can_filter_tasks_by_status_priority_and_assignee(self):
+        self.task.status = "IN_PROGRESS"
+        self.task.priority = "HIGH"
+        self.task.assigned_to = self.employee_user
+        self.task.save(
+            update_fields=["status", "priority", "assigned_to"]
+        )
+
+        self.other_task.status = "PENDING"
+        self.other_task.priority = "LOW"
+        self.other_task.assigned_to = self.other_employee_user
+        self.other_task.save(
+            update_fields=["status", "priority", "assigned_to"]
+        )
+
+        self.authenticate(self.hr_admin)
+
+        response = self.client.get(
+            self.tasks_url,
+            {
+                "status": "IN_PROGRESS",
+                "priority": "HIGH",
+                "assigned_to": self.employee_user.pk,
+            },
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(
+            str(response.data["results"][0]["id"]),
+            str(self.task.pk),
+        )
+
+    def test_hr_manager_cannot_use_filters_to_access_other_department_tasks(self):
+        self.other_task.assigned_to = self.other_employee_user
+        self.other_task.save(update_fields=["assigned_to"])
+
+        self.authenticate(self.hr_manager)
+
+        response = self.client.get(
+            self.tasks_url,
+            {"assigned_to": self.other_employee_user.pk},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 0)
+
+    def test_onboarding_task_serializer_protects_relationships_and_status(self):
+        from employees.serializers import OnboardingTaskSerializer
+
+        serializer = OnboardingTaskSerializer()
+
+        for field_name in (
+            "journey",
+            "activity_template",
+            "status",
+            "started_at",
+            "completed_at",
+        ):
+            with self.subTest(field=field_name):
+                self.assertTrue(
+                    serializer.fields[field_name].read_only
+                )
+
+    def test_hr_admin_can_filter_journeys_by_employee(self):
+        for user in (self.hr_admin, self.super_admin):
+            with self.subTest(role=user.role):
+                self.authenticate(user)
+
+                response = self.client.get(
+                    self.journeys_url,
+                    {"employee": self.other_employee.pk},
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_200_OK,
+                )
+                self.assertEqual(response.data["count"], 1)
+                self.assertEqual(
+                    str(response.data["results"][0]["id"]),
+                    str(self.other_journey.pk),
+                )
+
+    def test_hr_manager_cannot_filter_journeys_outside_department(self):
+        self.authenticate(self.hr_manager)
+
+        response = self.client.get(
+            self.journeys_url,
+            {"employee": self.other_employee.pk},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(response.data["count"], 0)
+
+    def test_employee_cannot_filter_another_employees_journey(self):
+        self.authenticate(self.employee_user)
+
+        response = self.client.get(
+            self.journeys_url,
+            {"employee": self.other_employee.pk},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(response.data["count"], 0)
+
+    def test_hr_admin_can_filter_tasks_by_journey(self):
+        for user in (self.hr_admin, self.super_admin):
+            with self.subTest(role=user.role):
+                self.authenticate(user)
+
+                response = self.client.get(
+                    self.tasks_url,
+                    {"journey": self.other_journey.pk},
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_200_OK,
+                )
+                self.assertEqual(response.data["count"], 1)
+                self.assertEqual(
+                    str(response.data["results"][0]["id"]),
+                    str(self.other_task.pk),
+                )
+
+    def test_hr_manager_cannot_filter_tasks_outside_department_by_journey(
+        self,
+    ):
+        self.authenticate(self.hr_manager)
+
+        response = self.client.get(
+            self.tasks_url,
+            {"journey": self.other_journey.pk},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(response.data["count"], 0)
+
+    def test_employee_cannot_filter_tasks_from_another_journey(self):
+        self.authenticate(self.employee_user)
+
+        response = self.client.get(
+            self.tasks_url,
+            {"journey": self.other_journey.pk},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(response.data["count"], 0)
 
 class DocumentReviewServiceTests(TestCase):
     """Security and lifecycle tests for DocumentReviewService."""
@@ -17825,6 +18507,148 @@ class ProcessNotificationsCommandTests(TestCase):
         )
 
 
+class ProcessPendingDocumentScansCommandTests(TestCase):
+    """Tests for the pending document scans management command."""
+
+    @patch(
+        "employees.management.commands.process_pending_document_scans.connection.vendor",
+        "sqlite",
+    )
+    @patch(
+        "employees.management.commands.process_pending_document_scans.DocumentScanRetryService.process_pending_documents"
+    )
+    def test_processes_pending_documents(self, mock_process):
+        """The command processes pending documents and reports results."""
+
+        mock_process.return_value = {
+            "processed": 3,
+            "clean": 1,
+            "quarantined": 1,
+            "unavailable": 1,
+            "failed": 0,
+        }
+
+        from io import StringIO
+
+        output = StringIO()
+
+        call_command(
+            "process_pending_document_scans",
+            limit=10,
+            stdout=output,
+        )
+
+        mock_process.assert_called_once_with(limit=10)
+        self.assertIn("Processed: 3", output.getvalue())
+        self.assertIn("Clean: 1", output.getvalue())
+        self.assertIn("Quarantined: 1", output.getvalue())
+        self.assertIn("Unavailable: 1", output.getvalue())
+        self.assertIn("Failed: 0", output.getvalue())
+
+    def test_rejects_invalid_limit(self):
+        """A limit below one must be rejected."""
+
+        with self.assertRaises(CommandError):
+            call_command(
+                "process_pending_document_scans",
+                limit=0,
+            )
+
+    @patch(
+        "employees.management.commands.process_pending_document_scans.connection.vendor",
+        "postgresql",
+    )
+    @patch(
+        "employees.management.commands.process_pending_document_scans.connection.cursor"
+    )
+    @patch(
+        "employees.management.commands.process_pending_document_scans.DocumentScanRetryService.process_pending_documents"
+    )
+    def test_skips_when_advisory_lock_is_unavailable(
+        self,
+        mock_process,
+        mock_cursor,
+    ):
+        """The command skips when another scanner holds the lock."""
+
+        cursor = mock_cursor.return_value.__enter__.return_value
+        cursor.fetchone.return_value = (False,)
+
+        call_command("process_pending_document_scans")
+
+        cursor.execute.assert_called_once_with(
+            "SELECT pg_try_advisory_lock(%s)",
+            [726194004],
+        )
+        mock_process.assert_not_called()
+
+    @patch(
+        "employees.management.commands.process_pending_document_scans.connection.vendor",
+        "postgresql",
+    )
+    @patch(
+        "employees.management.commands.process_pending_document_scans.connection.cursor"
+    )
+    @patch(
+        "employees.management.commands.process_pending_document_scans.DocumentScanRetryService.process_pending_documents"
+    )
+    def test_releases_advisory_lock_after_success(
+        self,
+        mock_process,
+        mock_cursor,
+    ):
+        """The command releases its lock after successful processing."""
+
+        cursor = mock_cursor.return_value.__enter__.return_value
+        cursor.fetchone.return_value = (True,)
+        mock_process.return_value = {
+            "processed": 1,
+            "clean": 1,
+            "quarantined": 0,
+            "unavailable": 0,
+            "failed": 0,
+        }
+
+        call_command("process_pending_document_scans")
+
+        cursor.execute.assert_any_call(
+            "SELECT pg_try_advisory_lock(%s)",
+            [726194004],
+        )
+        cursor.execute.assert_any_call(
+            "SELECT pg_advisory_unlock(%s)",
+            [726194004],
+        )
+
+    @patch(
+        "employees.management.commands.process_pending_document_scans.connection.vendor",
+        "postgresql",
+    )
+    @patch(
+        "employees.management.commands.process_pending_document_scans.connection.cursor"
+    )
+    @patch(
+        "employees.management.commands.process_pending_document_scans.DocumentScanRetryService.process_pending_documents"
+    )
+    def test_releases_advisory_lock_after_worker_failure(
+        self,
+        mock_process,
+        mock_cursor,
+    ):
+        """The command releases its lock even when processing fails."""
+
+        cursor = mock_cursor.return_value.__enter__.return_value
+        cursor.fetchone.return_value = (True,)
+        mock_process.side_effect = RuntimeError("Internal test error")
+
+        with self.assertRaises(CommandError):
+            call_command("process_pending_document_scans")
+
+        cursor.execute.assert_any_call(
+            "SELECT pg_advisory_unlock(%s)",
+            [726194004],
+        )
+
 class DashboardFilterSerializerTests(TestCase):
     """Tests for the HR dashboard filter serializer."""
 
@@ -18017,3 +18841,149 @@ class DashboardFilterSerializerTests(TestCase):
 
         self.assertFalse(serializer.is_valid())
         self.assertIn("as_of", serializer.errors)
+
+
+class DocumentFolderAPITests(TestCase):
+    """Tests for document folder API permissions and hierarchy."""
+
+    def setUp(self):
+        self.client = APIClient()
+
+        self.super_admin = User.objects.create_user(
+            email="folder-admin@example.com",
+            name="Folder Admin",
+            password="StrongPassword123!",
+            role="SUPER_ADMIN",
+            is_staff=True,
+            is_superuser=True,
+        )
+        self.hr_admin = User.objects.create_user(
+            email="folder-hradmin@example.com",
+            name="Folder HR Admin",
+            password="StrongPassword123!",
+            role="HR_ADMIN",
+        )
+        self.hr_manager = User.objects.create_user(
+            email="folder-manager@example.com",
+            name="Folder Manager",
+            password="StrongPassword123!",
+            role="HR_MANAGER",
+        )
+        self.employee = User.objects.create_user(
+            email="folder-employee@example.com",
+            name="Folder Employee",
+            password="StrongPassword123!",
+            role="EMPLOYEE",
+        )
+
+        self.parent = DocumentFolder.objects.create(name="HR")
+        self.child = DocumentFolder.objects.create(
+            name="Contracts",
+            parent=self.parent,
+        )
+
+        self.url = "/api/v1/employees/document-folders/"
+
+    def test_authenticated_roles_can_list_active_folders(self):
+        for user in (
+            self.super_admin,
+            self.hr_admin,
+            self.hr_manager,
+            self.employee,
+        ):
+            self.client.force_authenticate(user=user)
+            response = self.client.get(self.url)
+            self.assertEqual(response.status_code, 200)
+
+    def test_anonymous_user_cannot_list_folders(self):
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 401)
+
+    def test_hr_admin_can_create_folder(self):
+        self.client.force_authenticate(user=self.hr_admin)
+
+        response = self.client.post(
+            self.url,
+            {"name": "Policies"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(
+            DocumentFolder.objects.filter(name="Policies").exists()
+        )
+
+    def test_employee_cannot_create_folder(self):
+        self.client.force_authenticate(user=self.employee)
+
+        response = self.client.post(
+            self.url,
+            {"name": "Unauthorized"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(
+            DocumentFolder.objects.filter(name="Unauthorized").exists()
+        )
+
+    def test_hr_admin_can_update_folder(self):
+        self.client.force_authenticate(user=self.hr_admin)
+
+        response = self.client.patch(
+            f"{self.url}{self.parent.pk}/",
+            {"name": "Human Resources"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.parent.refresh_from_db()
+        self.assertEqual(self.parent.name, "Human Resources")
+
+    def test_employee_cannot_update_folder(self):
+        self.client.force_authenticate(user=self.employee)
+
+        response = self.client.patch(
+            f"{self.url}{self.parent.pk}/",
+            {"name": "Unauthorized"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_folder_cannot_be_its_own_parent(self):
+        self.client.force_authenticate(user=self.hr_admin)
+
+        response = self.client.patch(
+            f"{self.url}{self.parent.pk}/",
+            {"parent": self.parent.pk},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_folder_cannot_become_its_own_ancestor(self):
+        self.client.force_authenticate(user=self.hr_admin)
+
+        response = self.client.patch(
+            f"{self.url}{self.parent.pk}/",
+            {"parent": self.child.pk},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_inactive_parent_cannot_be_assigned(self):
+        inactive = DocumentFolder.objects.create(
+            name="Inactive",
+            is_active=False,
+        )
+        self.client.force_authenticate(user=self.hr_admin)
+
+        response = self.client.post(
+            self.url,
+            {"name": "Child", "parent": inactive.pk},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)

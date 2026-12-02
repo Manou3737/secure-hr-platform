@@ -15,9 +15,14 @@ const ProfilePage = lazy(() => import('../pages/ProfilePage'))
 const CompliancePage = lazy(() => import('../pages/CompliancePage'))
 const DocumentsPage = lazy(() => import('../pages/DocumentsPage'))
 const TasksPage = lazy(() => import('../pages/TasksPage'))
-
+const DocumentAccessPage = lazy(
+  () => import('../pages/DocumentAccessPage'),
+)
 const DocumentDetailPage = lazy(
   () => import('../pages/DocumentDetailPage'),
+)
+const DocumentFoldersPage = lazy(
+  () => import('../pages/DocumentFoldersPage'),
 )
 const TaskDetailPage = lazy(
   () => import('../pages/TaskDetailPage'),
@@ -42,6 +47,10 @@ export default function AppRouter() {
             <Route path="/profile" element={<ProfilePage />} />
 
             <Route path="/documents" element={<DocumentsPage />} />
+            <Route
+              path="/documents/folders"
+              element={<DocumentFoldersPage />}
+            />
             <Route path="/documents/:id" element={<DocumentDetailPage />} />
 
             <Route path="/tasks" element={<TasksPage />} />
@@ -58,6 +67,10 @@ export default function AppRouter() {
 
               <Route path="/bank-accounts" element={<ModulePage title="Bank Accounts" />} />
               <Route path="/compliance" element={<CompliancePage />} />
+              <Route
+                path="/documents/access"
+                element={<DocumentAccessPage />}
+              />
             </Route>
 
             <Route

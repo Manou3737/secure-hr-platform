@@ -49,3 +49,6 @@ logs/
 *.dump
 *.sql
 *.bak
+
+# Node.js dependencies
+node_modules/

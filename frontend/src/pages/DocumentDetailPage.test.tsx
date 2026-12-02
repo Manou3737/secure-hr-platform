@@ -4,10 +4,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 
 import DocumentDetailPage from './DocumentDetailPage'
-import { getDocumentById } from '../api/documentService'
+import {
+  getDocumentById,
+  getDocumentVersions,
+  getDocumentReviews,
+} from '../api/documentService'
 
 vi.mock('../api/documentService', () => ({
   getDocumentById: vi.fn(),
+  getDocumentVersions: vi.fn(),
+  getDocumentReviews: vi.fn(),
+  createDocumentVersion: vi.fn(),
 }))
 
 const documentId = '550e8400-e29b-41d4-a716-446655440000'
@@ -16,6 +23,7 @@ const mockDocument = {
   id: documentId,
   employee: 12,
   title: 'Identity document',
+  folder: null,
   document_type: 'IDENTITY_DOCUMENT' as const,
   original_filename: 'identity.pdf',
   mime_type: 'application/pdf',
@@ -60,6 +68,9 @@ function renderDocumentDetail(path = `/documents/${documentId}`) {
 describe('DocumentDetailPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+
+    vi.mocked(getDocumentVersions).mockResolvedValue([])
+    vi.mocked(getDocumentReviews).mockResolvedValue([])
   })
 
   it('displays document details returned by the API', async () => {

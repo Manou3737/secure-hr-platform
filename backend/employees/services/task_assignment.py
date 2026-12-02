@@ -10,6 +10,9 @@ from employees.models import (
 from employees.services.onboarding_notifications import (
     OnboardingNotificationService,
 )
+from employees.services.onboarding_permissions import (
+    OnboardingPermissionService,
+)
 User = get_user_model()
 
 ASSIGNMENT_ROLES = {
@@ -49,6 +52,11 @@ class TaskAssignmentService:
                 {"task": "The onboarding task does not exist."}
             )
 
+        if not OnboardingPermissionService.can_view_task(actor, task):
+            raise ValidationError(
+                {"task": "You are not authorized to assign this task."}
+            )
+
         if task.status in (
             OnboardingTask.Status.COMPLETED,
             OnboardingTask.Status.CANCELLED,
@@ -82,12 +90,33 @@ class TaskAssignmentService:
                 {"assigned_to": "An inactive user cannot be assigned."}
             )
 
-        if not EmployeeProfile.objects.filter(user=assignee).exists():
+        assignee_profile = (
+            EmployeeProfile.objects
+            .filter(user=assignee)
+            .only("department_id")
+            .first()
+        )
+
+        if assignee_profile is None:
             raise ValidationError(
                 {
                     "assigned_to": (
                         "Only users with an employee profile "
                         "can be assigned onboarding tasks."
+                    )
+                }
+            )
+
+        if (
+            actor.role == "HR_MANAGER"
+            and assignee_profile.department_id
+            != task.journey.employee.department_id
+        ):
+            raise ValidationError(
+                {
+                    "assigned_to": (
+                        "HR managers can only assign tasks "
+                        "to employees in their own department."
                     )
                 }
             )

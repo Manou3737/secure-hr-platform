@@ -39,6 +39,7 @@ from employees.services.document_version import DocumentVersionService
 from employees.services.document_review import DocumentReviewService
 from employees.services.document_audit import DocumentAuditService
 from employees.filters import DocumentAccessLogFilter
+
 from .models import (
     Department,
     EmployeeProfile,
@@ -58,6 +59,7 @@ from .models import (
     OnboardingJourney,
     OnboardingTask,
     DocumentAccessLog,
+    DocumentFolder,
 )
 from .permissions import (
     EmployeeProfilePermission,
@@ -66,6 +68,7 @@ from .permissions import (
     BankAccountPermission,
     PerformanceReviewPermission,
     DocumentAccessLogPermission,
+    DocumentFolderPermission,
 )
 from .serializers import (
     DepartmentSerializer,
@@ -85,6 +88,7 @@ from .serializers import (
     OnboardingTaskTransitionSerializer,
     DashboardFilterSerializer,
     DashboardResponseSerializer,
+    DocumentFolderSerializer,
 )
 from employees.services.document_access import DocumentAccessService
 from employees.services.dashboard.dashboard_service import DashboardService
@@ -315,7 +319,12 @@ class EmployeeProfileViewSet(viewsets.ModelViewSet):
             )
 
         # HR_ADMIN and SUPER_ADMIN retain global access.
-        return queryset.order_by("-created_at", "-id")
+        return queryset.select_related(
+            "user",
+            "department",
+            "position",
+            "site",
+        ).order_by("-created_at", "-id")
 
 class LeaveRequestViewSet(viewsets.ModelViewSet):
     """API endpoint for managing employee leave requests."""
@@ -1007,6 +1016,40 @@ class PerformanceReviewViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+class DocumentFolderViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Expose authorized document folder operations."""
+
+    serializer_class = DocumentFolderSerializer
+    permission_classes = (DocumentFolderPermission,)
+
+    filter_backends = (
+        SearchFilter,
+        OrderingFilter,
+    )
+
+    search_fields = ("name",)
+    ordering_fields = ("name", "created_at")
+    ordering = ("name",)
+
+    def get_queryset(self):
+        queryset = DocumentFolder.objects.select_related(
+            "parent",
+        )
+
+        if self.request.user.role not in (
+            "SUPER_ADMIN",
+            "HR_ADMIN",
+        ):
+            queryset = queryset.filter(is_active=True)
+
+        return queryset
+
 class HRDocumentViewSet(
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
@@ -1021,13 +1064,16 @@ class HRDocumentViewSet(
 
     filter_backends = (
         DjangoFilterBackend,
+        SearchFilter,
         OrderingFilter,
     )
 
-    filterset_fields = (
-        "document_type",
-        "status",
-        "employee",
+    filterset_fields = ("folder", "employee")
+
+    search_fields = (
+        "title",
+        "original_filename",
+        "employee__employee_id",
     )
 
     ordering_fields = (
@@ -1435,6 +1481,26 @@ class OnboardingJourneyViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = OnboardingJourneySerializer
     permission_classes = (OnboardingJourneyPermission,)
 
+    filter_backends = (
+        DjangoFilterBackend,
+        OrderingFilter,
+    )
+
+    filterset_fields = (
+        "employee",
+    )
+
+    ordering_fields = (
+        "started_at",
+        "target_completion_date",
+        "completed_at",
+        "created_at",
+        "updated_at",
+        "status",
+    )
+
+    ordering = ("-created_at",)
+
     def get_queryset(self):
         user = self.request.user
 
@@ -1503,6 +1569,28 @@ class OnboardingTaskViewSet(viewsets.GenericViewSet):
 
     serializer_class = OnboardingTaskSerializer
     permission_classes = (OnboardingTaskPermission,)
+
+    filter_backends = (
+        DjangoFilterBackend,
+        OrderingFilter,
+    )
+
+    filterset_fields = (
+        "status",
+        "priority",
+        "assigned_to",
+        "journey",
+    )
+
+    ordering_fields = (
+        "due_date",
+        "created_at",
+        "updated_at",
+        "priority",
+        "status",
+    )
+
+    ordering = ("due_date", "created_at")
 
     def get_queryset(self):
         user = self.request.user

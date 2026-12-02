@@ -31,6 +31,7 @@ from .models import (
     DocumentVersion,
     DocumentReview,
     DocumentAccessLog,
+    DocumentFolder,
 )
 from employees.validators.dashboard import (
     validate_dashboard_as_of,
@@ -42,8 +43,19 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
 class EmployeeProfileSerializer(serializers.ModelSerializer):
     """Serialize employee HR profile data."""
+
+    department_name = serializers.CharField(
+        source="department.name",
+        read_only=True,
+    )
+
+    position_title = serializers.CharField(
+        source="position.title",
+        read_only=True,
+    )
 
     class Meta:
         model = EmployeeProfile
@@ -52,7 +64,9 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
             "user",
             "employee_id",
             "department",
+            "department_name",
             "position",
+            "position_title",
             "site",
             "phone",
             "hire_date",
@@ -63,6 +77,8 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
         )
         read_only_fields = (
             "id",
+            "department_name",
+            "position_title",
             "created_at",
             "updated_at",
         )
@@ -72,7 +88,6 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
 
         queryset = EmployeeProfile.objects.filter(user=user)
 
-        # During updates, exclude the current employee profile.
         if self.instance:
             queryset = queryset.exclude(pk=self.instance.pk)
 
@@ -104,6 +119,7 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
             })
 
         return attrs
+
 
 class DepartmentSerializer(serializers.ModelSerializer):
     """Serialize department information for read-only selection."""
@@ -388,6 +404,60 @@ class PerformanceReviewSerializer(serializers.ModelSerializer):
 
         return attrs
 
+class DocumentFolderSerializer(serializers.ModelSerializer):
+    """Serialize hierarchical document folders."""
+
+    class Meta:
+        model = DocumentFolder
+        fields = (
+            "id",
+            "name",
+            "parent",
+            "is_active",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = (
+            "id",
+            "created_at",
+            "updated_at",
+        )
+
+    def validate(self, attrs):
+        parent = attrs.get(
+            "parent",
+            getattr(self.instance, "parent", None),
+        )
+
+        if parent is None:
+            return attrs
+
+        if not parent.is_active:
+            raise serializers.ValidationError({
+                "parent": "The parent folder must be active."
+            })
+
+        if self.instance:
+            if parent.pk == self.instance.pk:
+                raise serializers.ValidationError({
+                    "parent": "A folder cannot be its own parent."
+                })
+
+            ancestor = parent
+
+            while ancestor is not None:
+                if ancestor.pk == self.instance.pk:
+                    raise serializers.ValidationError({
+                        "parent": (
+                            "A folder cannot be moved inside "
+                            "one of its descendants."
+                        )
+                    })
+
+                ancestor = ancestor.parent
+
+        return attrs
+
 class HRDocumentSerializer(serializers.ModelSerializer):
     """Serialize HR document metadata without exposing storage details."""
     document_file = serializers.FileField(
@@ -458,6 +528,13 @@ class HRDocumentSerializer(serializers.ModelSerializer):
             fields["metadata"].read_only = True
             fields["expires_at"].read_only = True
 
+        if (
+            self.instance is not None
+            and getattr(user, "role", None) == "EMPLOYEE"
+        ):
+            fields["metadata"].read_only = True
+            fields["expires_at"].read_only = True
+            fields["folder"].read_only = True
         return fields
     def create(self, validated_data):
         """Delegate secure file storage and scanning to the service."""
@@ -476,6 +553,7 @@ class HRDocumentSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "employee",
+            "folder",
             "title",
             "document_file",
             "document_type",
@@ -535,12 +613,11 @@ class OnboardingTaskSerializer(serializers.ModelSerializer):
         fields = "__all__"
         read_only_fields = (
             "id",
-            "employee",
-            "template",
+            "journey",
+            "activity_template",
             "status",
             "started_at",
             "completed_at",
-            "created_by",
             "created_at",
             "updated_at",
         )

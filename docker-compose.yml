@@ -62,6 +62,7 @@ services:
       CLAMAV_HOST: clamav
       CLAMAV_PORT: "3310"
       CLAMAV_TIMEOUT: "30"
+      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
     depends_on:
       db:
         condition: service_healthy
@@ -142,6 +143,52 @@ services:
       timeout: 5s
       retries: 3
       start_period: 360s
+
+  antivirus-scheduler:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    command: ["python", "antivirus_scheduler.py"]
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-False}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      DB_ENGINE: postgres
+      DB_NAME: ${DB_NAME:?Set DB_NAME}
+      DB_USER: ${DB_USER:?Set DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      DB_HOST: db
+      DB_PORT: "5432"
+      BANK_ENCRYPTION_KEY: ${BANK_ENCRYPTION_KEY:?Set BANK_ENCRYPTION_KEY}
+      BANK_ENCRYPTION_OLD_KEYS: ${BANK_ENCRYPTION_OLD_KEYS:-}
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
+      CLAMAV_TIMEOUT: "30"
+      TZ: America/New_York
+    depends_on:
+      db:
+        condition: service_healthy
+      clamav:
+        condition: service_healthy
+    volumes:
+      - siem_logs:/app/logs
+    networks:
+      - backend
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "from pathlib import Path; import time; p=Path('/tmp/antivirus-scheduler.heartbeat'); raise SystemExit(0 if p.is_file() and 0 <= time.time() - p.stat().st_mtime < 600 else 1)"
+        ]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+
+
   nginx:
     build:
       context: .
