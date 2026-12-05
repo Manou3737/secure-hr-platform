@@ -57,6 +57,22 @@ vi.mock('../pages/TaskDetailPage', () => ({
   default: () => <h2>Task detail page test</h2>,
 }))
 
+vi.mock('../features/onboarding/OnboardingJourneysPage', () => ({
+  default: () => <h2>Onboarding journeys page test</h2>,
+}))
+
+vi.mock('../features/onboarding/OnboardingJourneyDetailPage', () => ({
+  default: () => <h2>Onboarding journey detail page test</h2>,
+}))
+
+vi.mock('../features/onboarding/OnboardingTemplatesPage', () => ({
+  default: () => <h2>Onboarding templates page test</h2>,
+}))
+
+vi.mock('../features/onboarding/OnboardingTemplateDetailPage', () => ({
+  default: () => <h2>Onboarding template detail page test</h2>,
+}))
+
 function renderRouter(initialRoute: string) {
   return render(
     <ToastProvider>
@@ -226,4 +242,128 @@ describe('AppRouter - Documents and Tasks routes', () => {
       navigation.querySelector('a[href="/tasks"]'),
     ).toBeInTheDocument()
   })
+})
+
+describe('AppRouter - Onboarding routes', () => {
+  beforeEach(() => {
+    authState.isAuthenticated = true
+    authState.isLoading = false
+  })
+
+  it.each([
+    'EMPLOYEE',
+    'HR_MANAGER',
+    'HR_ADMIN',
+    'SUPER_ADMIN',
+  ])('allows %s to access /onboarding/journeys', async (role) => {
+    authState.user = {
+      id: 1,
+      name: 'Test User',
+      email: 'test@example.com',
+      role,
+      email_verified: true,
+      is_active: true,
+    }
+
+    renderRouter('/onboarding/journeys')
+
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Onboarding journeys page test',
+      }),
+    ).toBeInTheDocument()
+  })
+
+  it.each([
+    'EMPLOYEE',
+    'HR_MANAGER',
+    'HR_ADMIN',
+    'SUPER_ADMIN',
+  ])('allows %s to access /onboarding/journeys/:id', async (role) => {
+    authState.user = {
+      id: 1,
+      name: 'Test User',
+      email: 'test@example.com',
+      role,
+      email_verified: true,
+      is_active: true,
+    }
+
+    renderRouter(
+      '/onboarding/journeys/550e8400-e29b-41d4-a716-446655440000',
+    )
+
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Onboarding journey detail page test',
+      }),
+    ).toBeInTheDocument()
+  })
+
+  it('redirects EMPLOYEE away from onboarding templates', async () => {
+    authState.user = {
+      id: 1,
+      name: 'Test User',
+      email: 'test@example.com',
+      role: 'EMPLOYEE',
+      email_verified: true,
+      is_active: true,
+    }
+
+    renderRouter('/onboarding/templates')
+
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Dashboard page test',
+      }),
+    ).toBeInTheDocument()
+
+    expect(
+      screen.queryByRole('heading', {
+        name: 'Onboarding templates page test',
+      }),
+    ).not.toBeInTheDocument()
+  })
+
+  it.each(['HR_MANAGER', 'HR_ADMIN', 'SUPER_ADMIN'])(
+    'allows %s to access onboarding templates',
+    async (role) => {
+      authState.user = {
+        id: 1,
+        name: 'Test User',
+        email: 'test@example.com',
+        role,
+        email_verified: true,
+        is_active: true,
+      }
+
+      renderRouter('/onboarding/templates')
+
+      expect(
+        await screen.findByRole('heading', {
+          name: 'Onboarding templates page test',
+        }),
+      ).toBeInTheDocument()
+    },
+  )
+
+  it.each(['EMPLOYEE', 'HR_MANAGER', 'HR_ADMIN', 'SUPER_ADMIN'])(
+    'allows %s to access onboarding tasks',
+    (role) => {
+      authState.user = {
+        id: 1,
+        name: 'Test User',
+        email: 'test@example.com',
+        role,
+        email_verified: true,
+        is_active: true,
+      }
+
+      renderRouter('/onboarding/tasks')
+
+      expect(
+        screen.getByRole('heading', { name: 'Tasks page test' }),
+      ).toBeInTheDocument()
+    },
+  )
 })

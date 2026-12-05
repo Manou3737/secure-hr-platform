@@ -1,6 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from datetime import date
 
 from employees.models import (
     EmployeeProfile,
@@ -153,4 +154,126 @@ class TaskAssignmentService:
         OnboardingNotificationService.notify_task_assigned(
             task_id=task.pk,
         )
+        return task
+
+    @staticmethod
+    @transaction.atomic
+    def update_task_details(*, task_id, changes, actor):
+        """Update task priority and due date with authorization and audit."""
+
+        if not actor or not actor.is_authenticated:
+            raise ValidationError(
+                {"actor": "An authenticated actor is required."}
+            )
+
+        if not actor.is_active or actor.role not in ASSIGNMENT_ROLES:
+            raise ValidationError(
+                {"actor": "You are not authorized to update this task."}
+            )
+
+        allowed_fields = {"priority", "due_date"}
+
+        if not changes or not set(changes).issubset(allowed_fields):
+            raise ValidationError(
+                {"details": "Only priority and due_date can be updated."}
+            )
+
+        try:
+            task = (
+                OnboardingTask.objects
+                .select_for_update()
+                .select_related("journey__employee")
+                .get(pk=task_id)
+            )
+        except OnboardingTask.DoesNotExist:
+            raise ValidationError(
+                {"task": "The onboarding task does not exist."}
+            )
+
+        if not OnboardingPermissionService.can_view_task(actor, task):
+            raise ValidationError(
+                {"task": "You are not authorized to update this task."}
+            )
+
+        if task.status in (
+            OnboardingTask.Status.COMPLETED,
+            OnboardingTask.Status.CANCELLED,
+        ):
+            raise ValidationError(
+                {"status": "Completed or cancelled tasks cannot be modified."}
+            )
+
+        if (
+            "priority" in changes
+            and changes["priority"] not in OnboardingTask.Priority.values
+        ):
+            raise ValidationError(
+                {"priority": "Invalid task priority."}
+            )
+
+        if (
+            "due_date" in changes
+            and changes["due_date"] is not None
+            and (
+                not isinstance(changes["due_date"], date)
+                or isinstance(changes["due_date"], __import__("datetime").datetime)
+            )
+        ):
+            raise ValidationError(
+                {"due_date": "A valid date or null is required."}
+            )
+
+        events = []
+        update_fields = []
+
+        for field in allowed_fields:
+            if field not in changes:
+                continue
+
+            previous_value = getattr(task, field)
+            new_value = changes[field]
+
+            if previous_value == new_value:
+                continue
+
+            setattr(task, field, new_value)
+            update_fields.append(field)
+
+            events.append({
+                "event_type": (
+                    "TASK_PRIORITY_CHANGED"
+                    if field == "priority"
+                    else "TASK_DUE_DATE_CHANGED"
+                ),
+                "details": {
+                    "previous_value": (
+                        previous_value.isoformat()
+                        if previous_value is not None
+                        and hasattr(previous_value, "isoformat")
+                        else previous_value
+                    ),
+                    "new_value": (
+                        new_value.isoformat()
+                        if new_value is not None
+                        and hasattr(new_value, "isoformat")
+                        else new_value
+                    ),
+                },
+            })
+
+        if not update_fields:
+            return task
+
+        task.save(update_fields=[*update_fields, "updated_at"])
+
+        for event in events:
+            WorkflowExecutionLog.objects.create(
+                journey=task.journey,
+                task=task,
+                actor=actor,
+                event_type=event["event_type"],
+                outcome=WorkflowExecutionLog.Outcome.SUCCESS,
+                details=event["details"],
+            )
+
         return task

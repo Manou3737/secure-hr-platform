@@ -10045,6 +10045,111 @@ class TaskAssignmentServiceTests(TestCase):
 
         self.assertEqual(task.assigned_to_id, self.assignee.pk)
 
+    def test_update_task_priority(self):
+        from employees.models import WorkflowExecutionLog
+        from employees.services.task_assignment import TaskAssignmentService
+
+        task = TaskAssignmentService.update_task_details(
+            task_id=self.task.pk,
+            changes={"priority": "HIGH"},
+            actor=self.admin,
+        )
+
+        self.assertEqual(task.priority, "HIGH")
+        self.assertTrue(
+            WorkflowExecutionLog.objects.filter(
+                task=task,
+                actor=self.admin,
+                event_type="TASK_PRIORITY_CHANGED",
+                details={
+                    "previous_value": "MEDIUM",
+                    "new_value": "HIGH",
+                },
+            ).exists()
+        )
+
+    def test_update_task_due_date(self):
+        from datetime import date, timedelta
+        from employees.models import WorkflowExecutionLog
+        from employees.services.task_assignment import TaskAssignmentService
+
+        previous_due_date = self.task.due_date
+        new_due_date = date.today() + timedelta(days=10)
+
+        task = TaskAssignmentService.update_task_details(
+            task_id=self.task.pk,
+            changes={"due_date": new_due_date},
+            actor=self.admin,
+        )
+
+        self.assertEqual(task.due_date, new_due_date)
+        self.assertTrue(
+            WorkflowExecutionLog.objects.filter(
+                task=task,
+                actor=self.admin,
+                event_type="TASK_DUE_DATE_CHANGED",
+                details={
+                    "previous_value": (
+                        previous_due_date.isoformat()
+                        if previous_due_date else None
+                    ),
+                    "new_value": new_due_date.isoformat(),
+                },
+            ).exists()
+        )
+
+    def test_employee_cannot_update_task_details(self):
+        from django.core.exceptions import ValidationError
+        from employees.services.task_assignment import TaskAssignmentService
+
+        with self.assertRaises(ValidationError):
+            TaskAssignmentService.update_task_details(
+                task_id=self.task.pk,
+                changes={"priority": "HIGH"},
+                actor=self.employee_user,
+            )
+
+    def test_manager_cannot_update_task_outside_department(self):
+        from django.core.exceptions import ValidationError
+        from employees.services.task_assignment import TaskAssignmentService
+
+        with self.assertRaises(ValidationError):
+            TaskAssignmentService.update_task_details(
+                task_id=self.other_task.pk,
+                changes={"priority": "HIGH"},
+                actor=self.manager,
+            )
+
+    def test_completed_task_cannot_be_updated(self):
+        from django.core.exceptions import ValidationError
+        from employees.models import OnboardingTask
+        from employees.services.task_assignment import TaskAssignmentService
+
+        self.task.status = OnboardingTask.Status.COMPLETED
+        self.task.save(update_fields=["status"])
+
+        with self.assertRaises(ValidationError):
+            TaskAssignmentService.update_task_details(
+                task_id=self.task.pk,
+                changes={"priority": "HIGH"},
+                actor=self.admin,
+            )
+
+    def test_cancelled_task_cannot_be_updated(self):
+        from django.core.exceptions import ValidationError
+        from employees.models import OnboardingTask
+        from employees.services.task_assignment import TaskAssignmentService
+
+        self.task.status = OnboardingTask.Status.CANCELLED
+        self.task.save(update_fields=["status"])
+
+        with self.assertRaises(ValidationError):
+            TaskAssignmentService.update_task_details(
+                task_id=self.task.pk,
+                changes={"priority": "HIGH"},
+                actor=self.admin,
+            )
+
 class WorkflowEngineTests(TestCase):
     """Tests for onboarding workflow task transitions."""
 
@@ -11596,6 +11701,77 @@ class OnboardingRBACAPITests(TestCase):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
+    def test_hr_admin_can_create_and_delete_task_dependency(self):
+        from employees.models import OnboardingTask
+
+        second_task = OnboardingTask.objects.create(
+            journey=self.journey,
+            activity_template=self.task.activity_template,
+            title="Second onboarding task",
+            description="Second task for dependency testing",
+        )
+
+        self.authenticate(self.hr_admin)
+
+        response = self.client.post(
+            self.reverse("onboarding-dependency-list"),
+            {
+                "prerequisite_task": str(self.task.pk),
+                "dependent_task": str(second_task.pk),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        dependency_id = response.data["id"]
+
+        delete_response = self.client.delete(
+            self.reverse(
+                "onboarding-dependency-detail",
+                kwargs={"pk": dependency_id},
+            )
+        )
+
+        self.assertEqual(
+            delete_response.status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+    def test_dependency_api_rejects_cross_journey_tasks(self):
+        self.authenticate(self.hr_admin)
+
+        response = self.client.post(
+            self.reverse("onboarding-dependency-list"),
+            {
+                "prerequisite_task": str(self.task.pk),
+                "dependent_task": str(self.other_task.pk),
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_employee_cannot_create_task_dependency(self):
+        self.authenticate(self.employee_user)
+
+        response = self.client.post(
+            self.reverse("onboarding-dependency-list"),
+            {
+                "prerequisite_task": str(self.task.pk),
+                "dependent_task": str(self.task.pk),
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
     def test_hr_admin_can_filter_tasks_by_status_priority_and_assignee(self):
         self.task.status = "IN_PROGRESS"
         self.task.priority = "HIGH"
@@ -11757,6 +11933,46 @@ class OnboardingRBACAPITests(TestCase):
             status.HTTP_200_OK,
         )
         self.assertEqual(response.data["count"], 0)
+
+    def test_dependency_api_rejects_circular_dependency(self):
+        from employees.models import OnboardingTask
+
+        second_task = OnboardingTask.objects.create(
+            journey=self.journey,
+            activity_template=self.task.activity_template,
+            title="Second onboarding task",
+            description="Task for circular dependency testing",
+        )
+
+        self.authenticate(self.hr_admin)
+
+        first_response = self.client.post(
+            self.reverse("onboarding-dependency-list"),
+            {
+                "prerequisite_task": str(self.task.pk),
+                "dependent_task": str(second_task.pk),
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        circular_response = self.client.post(
+            self.reverse("onboarding-dependency-list"),
+            {
+                "prerequisite_task": str(second_task.pk),
+                "dependent_task": str(self.task.pk),
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            circular_response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
 
 class DocumentReviewServiceTests(TestCase):
     """Security and lifecycle tests for DocumentReviewService."""

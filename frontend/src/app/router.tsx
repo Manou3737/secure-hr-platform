@@ -4,6 +4,12 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import ProtectedRoute from '../auth/ProtectedRoute'
 import AppLayout from '../components/layout/AppLayout'
 
+const OnboardingJourneysPage = lazy(
+  () => import('../features/onboarding/OnboardingJourneysPage'),
+)
+const OnboardingJourneyDetailPage = lazy(
+  () => import('../features/onboarding/OnboardingJourneyDetailPage'),
+)
 const LoginPage = lazy(() => import('../pages/LoginPage'))
 const DashboardPage = lazy(() => import('../pages/DashboardPage'))
 const EmployeesPage = lazy(() => import('../pages/EmployeesPage'))
@@ -27,6 +33,14 @@ const DocumentFoldersPage = lazy(
 const TaskDetailPage = lazy(
   () => import('../pages/TaskDetailPage'),
 )
+const OnboardingTemplatesPage = lazy(
+  () => import('../features/onboarding/OnboardingTemplatesPage'),
+)
+const OnboardingTemplateDetailPage = lazy(
+  () => import('../features/onboarding/OnboardingTemplateDetailPage'),
+)
+
+
 const HR_ROLES = ['SUPER_ADMIN', 'HR_ADMIN', 'HR_MANAGER'] as const
 
 export default function AppRouter() {
@@ -55,9 +69,32 @@ export default function AppRouter() {
 
             <Route path="/tasks" element={<TasksPage />} />
             <Route path="/tasks/:id" element={<TaskDetailPage />} />
-
+            <Route path="/onboarding/tasks" element={<TasksPage />} />
+            <Route
+              path="/onboarding/journeys"
+              element={<OnboardingJourneysPage />}
+            />
+            <Route
+              path="/onboarding/journeys/:id"
+              element={<OnboardingJourneyDetailPage />}
+            />
             <Route element={<ProtectedRoute roles={[...HR_ROLES]} />}>
               <Route path="/employees" element={<EmployeesPage />} />
+              <Route
+                path="/onboarding"
+                element={
+                  <Navigate to="/onboarding/templates" replace />
+                }
+              />
+
+              <Route
+                path="/onboarding/templates"
+                element={<OnboardingTemplatesPage />}
+              />
+              <Route
+                path="/onboarding/templates/:id"
+                element={<OnboardingTemplateDetailPage />}
+              />
 
               <Route
                 path="/employees/:id"

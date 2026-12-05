@@ -3,6 +3,8 @@ import api from './client'
 export interface EmployeeProfile {
   id: number
   user: number
+  user_name: string
+  user_email: string
   employee_id: string
   department: number
   department_name: string

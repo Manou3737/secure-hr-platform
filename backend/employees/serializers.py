@@ -57,11 +57,22 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    user_name = serializers.CharField(
+        source="user.get_full_name",
+        read_only=True,
+    )
+
+    user_email = serializers.EmailField(
+        source="user.email",
+        read_only=True,
+    )
     class Meta:
         model = EmployeeProfile
         fields = (
             "id",
             "user",
+            "user_name",
+            "user_email",
             "employee_id",
             "department",
             "department_name",
@@ -77,6 +88,8 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
         )
         read_only_fields = (
             "id",
+            "user_name",
+            "user_email",
             "department_name",
             "position_title",
             "created_at",

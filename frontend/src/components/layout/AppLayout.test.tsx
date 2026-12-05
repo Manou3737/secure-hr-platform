@@ -51,6 +51,14 @@ function renderLayout(initialRoute = '/dashboard') {
               path="/compliance"
               element={<div>Compliance page content</div>}
             />
+            <Route
+              path="/onboarding/journeys"
+              element={<div>Onboarding journeys content</div>}
+            />
+            <Route
+              path="/onboarding/templates"
+              element={<div>Onboarding templates content</div>}
+            />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -418,5 +426,64 @@ describe('AppLayout', () => {
     })
 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it.each(['EMPLOYEE', 'HR_MANAGER', 'HR_ADMIN', 'SUPER_ADMIN'])(
+    'shows Onboarding Journeys navigation for %s',
+    (role) => {
+      currentUser.role = role
+      renderLayout()
+
+      expect(
+        screen.getByRole('link', { name: /onboarding journeys/i }),
+      ).toBeInTheDocument()
+    },
+  )
+
+  it.each(['HR_MANAGER', 'HR_ADMIN', 'SUPER_ADMIN'])(
+    'shows Onboarding Templates navigation for %s',
+    (role) => {
+      currentUser.role = role
+      renderLayout()
+
+      expect(
+        screen.getByRole('link', { name: /onboarding templates/i }),
+      ).toBeInTheDocument()
+    },
+  )
+
+  it('hides Onboarding Templates navigation for EMPLOYEE', () => {
+    currentUser.role = 'EMPLOYEE'
+    renderLayout()
+
+    expect(
+      screen.queryByRole('link', { name: /onboarding templates/i }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('navigates to Onboarding Journeys', async () => {
+    const user = userEvent.setup()
+    renderLayout()
+
+    await user.click(
+      screen.getByRole('link', { name: /onboarding journeys/i }),
+    )
+
+    expect(
+      screen.getByText('Onboarding journeys content'),
+    ).toBeInTheDocument()
+  })
+
+  it('navigates to Onboarding Templates', async () => {
+    const user = userEvent.setup()
+    renderLayout()
+
+    await user.click(
+      screen.getByRole('link', { name: /onboarding templates/i }),
+    )
+
+    expect(
+      screen.getByText('Onboarding templates content'),
+    ).toBeInTheDocument()
   })
 })

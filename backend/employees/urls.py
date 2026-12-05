@@ -11,6 +11,11 @@ from .views import (
     HRDocumentViewSet,
     OnboardingJourneyViewSet,
     OnboardingTaskViewSet,
+    OnboardingTemplateViewSet,
+    OnboardingPhaseViewSet,
+    OnboardingActivityTemplateViewSet,
+    OnboardingHistoryViewSet,
+    OnboardingDependencyViewSet,
     DocumentAccessLogViewSet,
     DashboardView,
     DocumentFolderViewSet,
@@ -76,6 +81,31 @@ router.register(
     "onboarding/tasks",
     OnboardingTaskViewSet,
     basename="onboarding-task",
+)
+router.register(
+    "onboarding/templates",
+    OnboardingTemplateViewSet,
+    basename="onboarding-template",
+)
+router.register(
+    "onboarding/phases",
+    OnboardingPhaseViewSet,
+    basename="onboarding-phase",
+)
+router.register(
+    "onboarding/activities",
+    OnboardingActivityTemplateViewSet,
+    basename="onboarding-activity",
+)
+router.register(
+    "onboarding/history",
+    OnboardingHistoryViewSet,
+    basename="onboarding-history",
+)
+router.register(
+    "onboarding/dependencies",
+    OnboardingDependencyViewSet,
+    basename="onboarding-dependency",
 )
 
 urlpatterns = [

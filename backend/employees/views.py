@@ -1,7 +1,7 @@
 import hashlib
 import uuid
 from django.http import FileResponse, Http404
-from django.db.models import Q
+from django.db.models import Q, Count
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
@@ -28,9 +28,11 @@ from drf_spectacular.utils import (
 from employees.permissions import (
     HRDocumentDownloadPermission,
     HRDocumentPermission,
+    OnboardingTemplatePermission,
     OnboardingJourneyPermission,
     OnboardingTaskPermission,
     DashboardPermission,
+    OnboardingDependencyPermission,
 )
 from employees.storage import hr_document_storage
 from employees.services.task_assignment import TaskAssignmentService
@@ -39,6 +41,21 @@ from employees.services.document_version import DocumentVersionService
 from employees.services.document_review import DocumentReviewService
 from employees.services.document_audit import DocumentAuditService
 from employees.filters import DocumentAccessLogFilter
+from employees.services.onboarding import OnboardingService
+from employees.services.onboarding_permissions import OnboardingPermissionService
+
+from .onboarding_serializers import (
+    OnboardingTemplateSerializer,
+    OnboardingTemplateListSerializer,
+    OnboardingPhaseSerializer,
+    OnboardingActivityTemplateSerializer,
+    OnboardingJourneyStartSerializer,
+    OnboardingJourneyDetailSerializer,
+    OnboardingTaskDetailSerializer,
+    OnboardingTaskUpdateSerializer,
+    WorkflowExecutionLogSerializer,
+    TaskDependencySerializer,
+)
 
 from .models import (
     Department,
@@ -58,6 +75,11 @@ from .models import (
     DocumentReview,
     OnboardingJourney,
     OnboardingTask,
+    OnboardingTemplate,
+    OnboardingPhase,
+    OnboardingActivityTemplate,
+    TaskDependency,
+    WorkflowExecutionLog,
     DocumentAccessLog,
     DocumentFolder,
 )
@@ -1463,6 +1485,225 @@ class HRDocumentViewSet(
             self.get_serializer(document).data,
             status=status.HTTP_200_OK,
         )
+
+class OnboardingTemplateViewSet(viewsets.ModelViewSet):
+    """Manage onboarding templates."""
+
+    serializer_class = OnboardingTemplateSerializer
+    permission_classes = (OnboardingTemplatePermission,)
+
+    filter_backends = (DjangoFilterBackend, SearchFilter, OrderingFilter)
+    filterset_fields = ("status",)
+    search_fields = ("name", "description")
+    ordering_fields = ("name", "created_at", "updated_at", "status")
+    ordering = ("-created_at",)
+
+    def get_queryset(self):
+        queryset = OnboardingTemplate.objects.annotate(
+            phase_count=Count("phases")
+        ).prefetch_related("phases__activities")
+
+        if self.action == "list":
+            return queryset
+
+        return queryset
+
+    def get_serializer_class(self):
+        if self.action == "list":
+            return OnboardingTemplateListSerializer
+        return OnboardingTemplateSerializer
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+    @action(detail=True, methods=["post"])
+    def publish(self, request, pk=None):
+        template = self.get_object()
+
+        try:
+            published = OnboardingService.publish_template(template.id)
+        except DjangoValidationError as exc:
+            raise DRFValidationError(exc.message_dict if hasattr(
+                exc, "message_dict"
+            ) else exc.messages)
+
+        return Response(
+            OnboardingTemplateSerializer(published).data,
+            status=status.HTTP_200_OK,
+        )
+
+class OnboardingPhaseViewSet(viewsets.ModelViewSet):
+    """Manage phases belonging to draft onboarding templates."""
+
+    serializer_class = OnboardingPhaseSerializer
+    permission_classes = (OnboardingTemplatePermission,)
+    filter_backends = (DjangoFilterBackend, OrderingFilter)
+    filterset_fields = ("template",)
+    ordering_fields = ("order", "name", "created_at")
+    ordering = ("template_id", "order")
+
+    def get_queryset(self):
+        return OnboardingPhase.objects.select_related(
+            "template"
+        ).prefetch_related("activities")
+
+    def perform_create(self, serializer):
+        template = serializer.validated_data["template"]
+
+        if template.status != OnboardingTemplate.Status.DRAFT:
+            raise DRFValidationError(
+                {"template": "Only draft templates can be modified."}
+            )
+
+        serializer.save()
+
+class OnboardingActivityTemplateViewSet(viewsets.ModelViewSet):
+    """Manage activities belonging to draft onboarding phases."""
+
+    serializer_class = OnboardingActivityTemplateSerializer
+    permission_classes = (OnboardingTemplatePermission,)
+    filter_backends = (DjangoFilterBackend, OrderingFilter)
+    filterset_fields = ("phase", "activity_type", "is_required")
+    ordering_fields = ("order", "name", "created_at")
+    ordering = ("phase_id", "order")
+
+    def get_queryset(self):
+        return OnboardingActivityTemplate.objects.select_related(
+            "phase__template"
+        )
+
+    def perform_create(self, serializer):
+        phase = serializer.validated_data["phase"]
+
+        if phase.template.status != OnboardingTemplate.Status.DRAFT:
+            raise DRFValidationError(
+                {"phase": "Only draft templates can be modified."}
+            )
+
+        serializer.save()
+
+class OnboardingHistoryViewSet(viewsets.ReadOnlyModelViewSet):
+    """Expose onboarding workflow history with role-based filtering."""
+
+    serializer_class = WorkflowExecutionLogSerializer
+    permission_classes = (OnboardingJourneyPermission,)
+    filter_backends = (DjangoFilterBackend, OrderingFilter)
+
+    filterset_fields = ("journey", "task", "event_type", "outcome")
+    ordering_fields = ("created_at", "event_type", "outcome")
+    ordering = ("-created_at",)
+
+    def get_queryset(self):
+        user = self.request.user
+
+        queryset = WorkflowExecutionLog.objects.select_related(
+            "actor",
+            "journey__employee__user",
+            "task__journey__employee__user",
+        )
+
+        if user.role in {"SUPER_ADMIN", "HR_ADMIN"}:
+            return queryset
+
+        if user.role == "HR_MANAGER":
+            try:
+                profile = user.employee_profile
+            except EmployeeProfile.DoesNotExist:
+                raise DRFPermissionDenied(
+                    "An employee profile is required for HR managers."
+                )
+
+            if not profile.department_id:
+                raise DRFPermissionDenied(
+                    "A department is required for HR managers."
+                )
+
+            return queryset.filter(
+                Q(journey__employee__department_id=profile.department_id)
+                | Q(task__journey__employee__department_id=profile.department_id)
+            )
+
+        if user.role == "EMPLOYEE":
+            return queryset.filter(
+                Q(journey__employee__user_id=user.pk)
+                | Q(task__journey__employee__user_id=user.pk)
+                | Q(task__assigned_to_id=user.pk)
+            )
+
+        return queryset.none()
+
+class OnboardingDependencyViewSet(viewsets.ModelViewSet):
+    serializer_class = TaskDependencySerializer
+    permission_classes = (OnboardingDependencyPermission,)
+    http_method_names = ["get", "post", "delete", "head", "options"]
+
+    filter_backends = (DjangoFilterBackend, OrderingFilter)
+    filterset_fields = ("prerequisite_task", "dependent_task")
+    ordering_fields = ("created_at",)
+    ordering = ("-created_at",)
+
+    def get_queryset(self):
+        user = self.request.user
+
+        queryset = TaskDependency.objects.select_related(
+            "prerequisite_task__journey__employee",
+            "dependent_task__journey__employee",
+        )
+
+        if user.role in {"SUPER_ADMIN", "HR_ADMIN"}:
+            return queryset
+
+        if user.role == "HR_MANAGER":
+            try:
+                profile = user.employee_profile
+            except EmployeeProfile.DoesNotExist:
+                raise DRFPermissionDenied(
+                    "An employee profile is required."
+                )
+
+            if not profile.department_id:
+                raise DRFPermissionDenied(
+                    "A department is required."
+                )
+
+            return queryset.filter(
+                prerequisite_task__journey__employee__department_id=profile.department_id,
+                dependent_task__journey__employee__department_id=profile.department_id,
+            )
+
+        if user.role == "EMPLOYEE":
+            return queryset.filter(
+                Q(
+                    prerequisite_task__journey__employee__user_id=user.pk
+                )
+                | Q(prerequisite_task__assigned_to_id=user.pk)
+            ).filter(
+                Q(
+                    dependent_task__journey__employee__user_id=user.pk
+                )
+                | Q(dependent_task__assigned_to_id=user.pk)
+            )
+
+        return queryset.none()
+
+    def perform_create(self, serializer):
+        prerequisite = serializer.validated_data["prerequisite_task"]
+        dependent = serializer.validated_data["dependent_task"]
+
+        if not (
+            OnboardingPermissionService.can_view_task(
+                self.request.user, prerequisite
+            )
+            and OnboardingPermissionService.can_view_task(
+                self.request.user, dependent
+            )
+        ):
+            raise DRFPermissionDenied(
+                "You cannot manage dependencies for these tasks."
+            )
+
+        serializer.save()
+
 @extend_schema_view(
     retrieve=extend_schema(
         parameters=[
@@ -1475,10 +1716,15 @@ class HRDocumentViewSet(
         ],
     ),
 )
-class OnboardingJourneyViewSet(viewsets.ReadOnlyModelViewSet):
+class OnboardingJourneyViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
+    viewsets.GenericViewSet,
+):
     """Expose onboarding journeys with role-based queryset filtering."""
 
-    serializer_class = OnboardingJourneySerializer
+    serializer_class = OnboardingJourneyDetailSerializer
     permission_classes = (OnboardingJourneyPermission,)
 
     filter_backends = (
@@ -1500,12 +1746,62 @@ class OnboardingJourneyViewSet(viewsets.ReadOnlyModelViewSet):
     )
 
     ordering = ("-created_at",)
+    def create(self, request, *args, **kwargs):
+        serializer = OnboardingJourneyStartSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
 
+        employee_id = serializer.validated_data["employee_id"]
+        template_id = serializer.validated_data["template_id"]
+        target_completion_date = serializer.validated_data.get(
+            "target_completion_date"
+        )
+
+        if request.user.role == "HR_MANAGER":
+            try:
+                manager_profile = request.user.employee_profile
+            except EmployeeProfile.DoesNotExist:
+                raise DRFPermissionDenied(
+                    "An employee profile is required for HR managers."
+                )
+
+            if not manager_profile.department_id:
+                raise DRFPermissionDenied(
+                    "A department is required for HR managers."
+                )
+
+            if not EmployeeProfile.objects.filter(
+                pk=employee_id,
+                department_id=manager_profile.department_id,
+                user__is_active=True,
+            ).exists():
+                raise DRFPermissionDenied(
+                    "You can only start onboarding for employees in your department."
+                )
+
+        try:
+            journey = OnboardingService.create_journey(
+                employee_id=employee_id,
+                template_id=template_id,
+                created_by=request.user,
+                target_completion_date=target_completion_date,
+            )
+        except DjangoValidationError as exc:
+            raise DRFValidationError(
+                exc.message_dict
+                if hasattr(exc, "message_dict")
+                else exc.messages
+            )
+
+        return Response(
+            OnboardingJourneyDetailSerializer(journey).data,
+            status=status.HTTP_201_CREATED,
+        )
     def get_queryset(self):
         user = self.request.user
 
         queryset = OnboardingJourney.objects.select_related(
             "employee__user",
+             "template",
         )
 
         if user.role in {"SUPER_ADMIN", "HR_ADMIN"}:
@@ -1532,6 +1828,7 @@ class OnboardingJourneyViewSet(viewsets.ReadOnlyModelViewSet):
             return queryset.filter(employee__user_id=user.pk)
 
         return queryset.none()
+
 @extend_schema_view(
     retrieve=extend_schema(
         parameters=[
@@ -1637,21 +1934,24 @@ class OnboardingTaskViewSet(viewsets.GenericViewSet):
         if getattr(self, "action", None) == "transition":
             return OnboardingTaskTransitionSerializer
 
-        return OnboardingTaskSerializer
+        if getattr(self, "action", None) == "update_details":
+            return OnboardingTaskUpdateSerializer
+
+        return OnboardingTaskDetailSerializer
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
         page = self.paginate_queryset(queryset)
 
         if page is not None:
-            serializer = OnboardingTaskSerializer(
+            serializer = OnboardingTaskDetailSerializer(
                 page,
                 many=True,
                 context=self.get_serializer_context(),
             )
             return self.get_paginated_response(serializer.data)
 
-        serializer = OnboardingTaskSerializer(
+        serializer = OnboardingTaskDetailSerializer(
             queryset,
             many=True,
             context=self.get_serializer_context(),
@@ -1660,7 +1960,7 @@ class OnboardingTaskViewSet(viewsets.GenericViewSet):
 
     def retrieve(self, request, *args, **kwargs):
         task = self.get_object()
-        serializer = OnboardingTaskSerializer(
+        serializer = OnboardingTaskDetailSerializer(
             task,
             context=self.get_serializer_context(),
         )
@@ -1722,6 +2022,32 @@ class OnboardingTaskViewSet(viewsets.GenericViewSet):
             status=status.HTTP_200_OK,
         )
 
+    @action(detail=True, methods=["patch"], url_path="update-details")
+    def update_details(self, request, pk=None):
+        task = self.get_object()
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            task = TaskAssignmentService.update_task_details(
+                task_id=task.pk,
+                changes=serializer.validated_data,
+                actor=request.user,
+            )
+        except DjangoValidationError as exc:
+            detail = (
+                exc.message_dict
+                if hasattr(exc, "message_dict")
+                else exc.messages
+            )
+            raise ValidationError(detail) from exc
+
+        return Response(
+            OnboardingTaskDetailSerializer(
+                task,
+                context=self.get_serializer_context(),
+            ).data
+        )
 
 class DocumentAccessLogViewSet(viewsets.ReadOnlyModelViewSet):
     """Read-only API for authorized HR staff to inspect document audit logs."""

@@ -33,6 +33,24 @@ const navigation: NavigationItem[] = [
     roles: [],
   },
   {
+    label: 'Onboarding Journeys',
+    path: '/onboarding/journeys',
+    icon: '↗',
+    roles: [],
+  },
+  {
+    label: 'Onboarding Templates',
+    path: '/onboarding/templates',
+    icon: '▤',
+    roles: ['SUPER_ADMIN', 'HR_ADMIN', 'HR_MANAGER'],
+  },
+  {
+    label: 'Onboarding Tasks',
+    path: '/onboarding/tasks',
+    icon: '✓',
+    roles: [],
+  },
+  {
     label: 'Recruitment',
     path: '/recruitment',
     icon: '◎',
@@ -74,6 +92,9 @@ const pageTitles: Record<string, string> = {
   '/leave-requests': 'Leave Requests',
   '/profile': 'My Profile',
   '/tasks': 'Onboarding Tasks',
+  '/onboarding/journeys': 'Onboarding Journeys',
+  '/onboarding/templates': 'Onboarding Templates',
+  '/onboarding/tasks': 'Onboarding Tasks',
 }
 
 function formatRole(role?: string) {
@@ -136,7 +157,13 @@ export default function AppLayout() {
     }
   }, [])
 
-  const currentTitle = pageTitles[location.pathname] ?? 'Dashboard'
+  const currentTitle =
+    pageTitles[location.pathname] ??
+    (location.pathname.startsWith('/onboarding/journeys/')
+      ? 'Onboarding Journey'
+      : location.pathname.startsWith('/onboarding/templates/')
+        ? 'Onboarding Template'
+        : 'Dashboard')
 
   const visibleNavigation = navigation.filter(
     (item) =>

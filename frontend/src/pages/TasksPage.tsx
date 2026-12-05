@@ -3,8 +3,17 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
-import { getTasks, transitionTask } from '../api/taskService'
-import type { OnboardingTask, TaskStatus } from '../api/taskService'
+import { getEmployees } from '../api/employeeService'
+import {
+  assignTask,
+  getTasks,
+  transitionTask,
+} from '../api/taskService'
+import type {
+  OnboardingTask,
+  TaskPriority,
+  TaskStatus,
+} from '../api/taskService'
 
 import DataTable from '../components/ui/DataTable'
 import type { TableColumn } from '../components/ui/DataTable'
@@ -61,9 +70,13 @@ export default function TasksPage() {
   const queryClient = useQueryClient()
 
   const [page, setPage] = useState(1)
-  const [selectedTask, setSelectedTask] = useState<OnboardingTask | null>(
-    null,
-  )
+  const [status, setStatus] = useState<TaskStatus | ''>('')
+  const [priority, setPriority] = useState<TaskPriority | ''>('')
+  const [assignedTo, setAssignedTo] = useState('')
+  const [assignmentSelections, setAssignmentSelections] = useState<
+    Record<string, string>
+  >({})
+  const [selectedTask, setSelectedTask] = useState<OnboardingTask | null>(null)
   const [targetStatus, setTargetStatus] = useState<TaskStatus | null>(null)
 
   const role = user?.role
@@ -74,35 +87,52 @@ export default function TasksPage() {
     role === 'HR_MANAGER'
 
   const tasksQuery = useQuery({
-    queryKey: ['onboarding-tasks', page],
+    queryKey: ['onboarding-tasks', page, status, priority, assignedTo],
     queryFn: () =>
       getTasks({
         page,
         page_size: PAGE_SIZE,
+        ...(status ? { status } : {}),
+        ...(priority ? { priority } : {}),
+        ...(assignedTo ? { assigned_to: Number(assignedTo) } : {}),
       }),
     enabled: user !== null,
   })
 
-  const transitionMutation = useMutation({
-    mutationFn: (input: {
-      id: string
-      targetStatus: TaskStatus
-    }) => transitionTask(input.id, input.targetStatus),
+  const employeesQuery = useQuery({
+    queryKey: ['onboarding-assignees'],
+    queryFn: () => getEmployees({ page: 1, page_size: 100 }),
+    enabled: user !== null && canManageTasks,
+  })
 
+  const transitionMutation = useMutation({
+    mutationFn: (input: { id: string; targetStatus: TaskStatus }) =>
+      transitionTask(input.id, input.targetStatus),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: ['onboarding-tasks'],
       })
-
       setSelectedTask(null)
       setTargetStatus(null)
     },
   })
 
-  function requestTransition(
-    task: OnboardingTask,
-    nextStatus: TaskStatus,
-  ) {
+  const assignmentMutation = useMutation({
+    mutationFn: (input: { taskId: string; userId: number }) =>
+      assignTask(input.taskId, input.userId),
+    onSuccess: async (_data, variables) => {
+      await queryClient.invalidateQueries({
+        queryKey: ['onboarding-tasks'],
+      })
+      setAssignmentSelections((previous) => {
+        const next = { ...previous }
+        delete next[variables.taskId]
+        return next
+      })
+    },
+  })
+
+  function requestTransition(task: OnboardingTask, nextStatus: TaskStatus) {
     setSelectedTask(task)
     setTargetStatus(nextStatus)
   }
@@ -116,17 +146,19 @@ export default function TasksPage() {
     })
   }
 
+  const employees = employeesQuery.data?.results ?? []
+
   const columns: TableColumn<OnboardingTask>[] = [
     {
       key: 'title',
       header: 'Task',
       render: (task) => (
         <div className="min-w-40">
-        <Link
-          to={`/tasks/${task.id}`}
-          className="font-medium text-blue-700 hover:underline"
+          <Link
+            to={`/tasks/${task.id}`}
+            className="font-medium text-blue-700 hover:underline"
           >
-          {task.title}
+            {task.title}
           </Link>
           {task.description && (
             <p className="mt-1 text-xs text-slate-500">
@@ -154,8 +186,64 @@ export default function TasksPage() {
     },
     {
       key: 'assigned_to',
-      header: 'Assigned user ID',
-      render: (task) => task.assigned_to ?? 'Unassigned',
+      header: 'Assigned to',
+      render: (task) => (
+        <div className="min-w-44 space-y-2">
+          <span className="block text-sm">
+            {task.assigned_to_name ||
+              (task.assigned_to ? `User #${task.assigned_to}` : 'Unassigned')}
+          </span>
+
+          {canManageTasks && (
+            <div className="flex flex-wrap gap-1">
+              <select
+                aria-label={`Assign ${task.title}`}
+                value={
+                  assignmentSelections[task.id] ??
+                  (task.assigned_to?.toString() ?? '')
+                }
+                onChange={(event) =>
+                  setAssignmentSelections((previous) => ({
+                    ...previous,
+                    [task.id]: event.target.value,
+                  }))
+                }
+                disabled={employeesQuery.isLoading || assignmentMutation.isPending}
+                className="max-w-44 rounded border border-slate-300 px-2 py-1 text-xs"
+              >
+                <option value="">Unassigned</option>
+                {employees.map((employee) => (
+                  <option key={employee.user} value={employee.user}>
+                    {employee.user_name || employee.user_email}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                disabled={
+                  assignmentMutation.isPending ||
+                  !assignmentSelections[task.id] ||
+                  assignmentSelections[task.id] ===
+                    task.assigned_to?.toString()
+                }
+                onClick={() => {
+                  const userId = Number(assignmentSelections[task.id])
+                  if (userId) {
+                    assignmentMutation.mutate({
+                      taskId: task.id,
+                      userId,
+                    })
+                  }
+                }}
+                className="text-xs font-medium text-blue-700 underline disabled:opacity-40"
+              >
+                Assign
+              </button>
+            </div>
+          )}
+        </div>
+      ),
     },
     {
       key: 'due_date',
@@ -211,8 +299,99 @@ export default function TasksPage() {
         </p>
       </section>
 
+      <section className="flex flex-wrap items-end gap-4 rounded-lg border border-slate-200 bg-white p-4">
+        <div>
+          <label htmlFor="task-status" className="mb-1 block text-sm font-medium">
+            Status
+          </label>
+          <select
+            id="task-status"
+            value={status}
+            onChange={(event) => {
+              setStatus(event.target.value as TaskStatus | '')
+              setPage(1)
+            }}
+            className="rounded border border-slate-300 px-3 py-2 text-sm"
+          >
+            <option value="">All statuses</option>
+            {(['PENDING', 'IN_PROGRESS', 'BLOCKED', 'COMPLETED', 'CANCELLED'] as const).map(
+              (value) => (
+                <option key={value} value={value}>
+                  {formatLabel(value)}
+                </option>
+              ),
+            )}
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="task-priority" className="mb-1 block text-sm font-medium">
+            Priority
+          </label>
+          <select
+            id="task-priority"
+            value={priority}
+            onChange={(event) => {
+              setPriority(event.target.value as TaskPriority | '')
+              setPage(1)
+            }}
+            className="rounded border border-slate-300 px-3 py-2 text-sm"
+          >
+            <option value="">All priorities</option>
+            {(['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const).map((value) => (
+              <option key={value} value={value}>
+                {formatLabel(value)}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="task-assignee" className="mb-1 block text-sm font-medium">
+            Assigned user
+          </label>
+          <select
+            id="task-assignee"
+            value={assignedTo}
+            onChange={(event) => {
+              setAssignedTo(event.target.value)
+              setPage(1)
+            }}
+            className="rounded border border-slate-300 px-3 py-2 text-sm"
+          >
+            <option value="">All users</option>
+            {employees.map((employee) => (
+              <option key={employee.user} value={employee.user}>
+                {employee.user_name || employee.user_email}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setStatus('')
+            setPriority('')
+            setAssignedTo('')
+            setPage(1)
+          }}
+          className="text-sm font-medium text-blue-700 underline"
+        >
+          Clear filters
+        </button>
+      </section>
+
       {transitionMutation.isError && (
         <ErrorMessage message="The task status could not be changed. Check the task prerequisites, its current status and your permissions." />
+      )}
+
+      {assignmentMutation.isError && (
+        <ErrorMessage message="The task could not be assigned. Check the selected employee and your permissions." />
+      )}
+
+      {employeesQuery.isError && canManageTasks && (
+        <ErrorMessage message="Unable to load employees for task assignment." />
       )}
 
       {tasksQuery.isLoading && (

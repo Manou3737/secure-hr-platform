@@ -1597,6 +1597,25 @@ class OnboardingPhase(models.Model):
     def __str__(self):
         return f"{self.template.name} - {self.name}"
 
+    def save(self, *args, **kwargs):
+        template_ids = {self.template_id}
+
+        if self.pk:
+            previous = type(self).objects.filter(pk=self.pk).values(
+                "template_id"
+            ).first()
+            if previous:
+                template_ids.add(previous["template_id"])
+
+        with transaction.atomic():
+            _lock_draft_onboarding_templates(template_ids)
+            return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        with transaction.atomic():
+            _lock_draft_onboarding_templates({self.template_id})
+            return super().delete(*args, **kwargs)
+
 class OnboardingActivityTemplate(models.Model):
     """Defines an activity required within an onboarding phase."""
 

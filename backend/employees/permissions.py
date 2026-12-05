@@ -559,7 +559,7 @@ class OnboardingTaskPermission(BasePermission):
         if action in {"list", "retrieve"}:
             return True
 
-        if action in {"assign", "transition"}:
+        if action in {"assign", "transition", "update_details"}:
             return role in self.OPERATIONAL_ROLES
 
         return False
@@ -573,7 +573,7 @@ class OnboardingTaskPermission(BasePermission):
                 obj,
             )
 
-        if action in {"assign", "transition"}:
+        if action in {"assign", "transition", "update_details"}:
             return (
                 request.user.role in self.OPERATIONAL_ROLES
                 and OnboardingPermissionService.can_view_task(
@@ -626,7 +626,6 @@ class DashboardPermission(BasePermission):
             and request.method in ("GET", "HEAD", "OPTIONS")
         )
 
-
 class DocumentFolderPermission(BasePermission):
     """Restrict document folder management to HR administrators."""
 
@@ -663,3 +662,53 @@ class DocumentFolderPermission(BasePermission):
             return user.role in self.WRITE_ROLES
 
         return False
+
+class OnboardingTemplatePermission(BasePermission):
+    """Restrict template management to HR administrators."""
+
+    def has_permission(self, request, view):
+        return OnboardingPermissionService.can_manage_templates(
+            request.user
+        )
+
+    def has_object_permission(self, request, view, obj):
+        return OnboardingPermissionService.can_manage_templates(
+            request.user
+        )
+
+class OnboardingDependencyPermission(BasePermission):
+    def has_permission(self, request, view):
+        user = request.user
+
+        if not user.is_authenticated or not user.is_active:
+            return False
+
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return user.role in {
+                "SUPER_ADMIN",
+                "HR_ADMIN",
+                "HR_MANAGER",
+                "EMPLOYEE",
+            }
+
+        return OnboardingPermissionService.can_assign_tasks(user)
+
+    def has_object_permission(self, request, view, obj):
+        user = request.user
+
+        can_view_both = (
+            OnboardingPermissionService.can_view_task(
+                user, obj.prerequisite_task
+            )
+            and OnboardingPermissionService.can_view_task(
+                user, obj.dependent_task
+            )
+        )
+
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return can_view_both
+
+        return (
+            can_view_both
+            and OnboardingPermissionService.can_assign_tasks(user)
+        )

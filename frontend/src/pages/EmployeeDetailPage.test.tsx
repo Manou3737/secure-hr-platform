@@ -23,6 +23,8 @@ vi.mock('../api/documentService', () => ({
 const employee: EmployeeProfile = {
   id: 1,
   user: 10,
+  user_name: 'John Doe',
+  user_email: 'john.doe@example.com',
   employee_id: 'EMP-001',
   department: 2,
   department_name: 'Engineering',

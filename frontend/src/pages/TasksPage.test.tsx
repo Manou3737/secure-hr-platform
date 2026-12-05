@@ -1,10 +1,16 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
-import { getTasks, transitionTask } from '../api/taskService'
+import {
+  assignTask,
+  getTasks,
+  transitionTask,
+} from '../api/taskService'
+import { getEmployees } from '../api/employeeService'
+
 import type { OnboardingTask } from '../api/taskService'
 import type { AuthUser } from '../auth/authService'
 import TasksPage from './TasksPage'
@@ -16,6 +22,10 @@ vi.mock('../auth/useAuth', () => ({
 vi.mock('../api/taskService', () => ({
   getTasks: vi.fn(),
   transitionTask: vi.fn(),
+  assignTask: vi.fn(),
+}))
+vi.mock('../api/employeeService', () => ({
+  getEmployees: vi.fn(),
 }))
 
 const task: OnboardingTask = {
@@ -27,11 +37,31 @@ const task: OnboardingTask = {
   status: 'PENDING',
   priority: 'HIGH',
   assigned_to: 12,
+  assigned_to_name: 'Jane Smith',
   due_date: '2026-12-01',
   started_at: null,
   completed_at: null,
   created_at: '2026-11-20T10:00:00Z',
   updated_at: '2026-11-20T10:00:00Z',
+}
+
+const employee = {
+  id: 12,
+  user: 12,
+  user_name: 'Jane Smith',
+  user_email: 'jane@example.com',
+  employee_id: 'EMP-001',
+  department: 1,
+  department_name: 'Engineering',
+  position: 1,
+  position_title: 'Developer',
+  site: null,
+  phone: '',
+  hire_date: '2026-01-01',
+  date_of_birth: null,
+  address: '',
+  created_at: '2026-01-01T10:00:00Z',
+  updated_at: '2026-01-01T10:00:00Z',
 }
 
 function createUser(role: AuthUser['role']): AuthUser {
@@ -85,6 +115,25 @@ describe('TasksPage', () => {
       results: [task],
     })
 
+    vi.mocked(getEmployees).mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [
+        employee,
+        {
+          ...employee,
+          id: 15,
+          user: 15,
+          user_name: 'Alex Brown',
+          user_email: 'alex@example.com',
+          employee_id: 'EMP-002',
+        },
+      ],
+    })
+
+    vi.mocked(assignTask).mockResolvedValue(task)
+
     vi.mocked(transitionTask).mockResolvedValue({
       ...task,
       status: 'IN_PROGRESS',
@@ -99,8 +148,10 @@ describe('TasksPage', () => {
     ).toBeInTheDocument()
 
     expect(screen.getByText('Review onboarding materials')).toBeInTheDocument()
-    expect(screen.getByText('High')).toBeInTheDocument()
-    expect(screen.getByText('12')).toBeInTheDocument()
+    expect(
+      screen.getByRole('cell', { name: 'High' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Jane Smith')).toBeInTheDocument()
     expect(screen.getByText('11/30/2026')).toBeInTheDocument()
 
     expect(getTasks).toHaveBeenCalledWith({
@@ -243,5 +294,110 @@ describe('TasksPage', () => {
     expect(
       await screen.findByText('No onboarding tasks found.'),
     ).toBeInTheDocument()
+  })
+
+  it('loads employees for HR task management', async () => {
+    renderTasksPage('HR_ADMIN')
+
+    await screen.findByText('Complete employee orientation')
+
+    await waitFor(() => {
+      expect(getEmployees).toHaveBeenCalledWith({
+        page: 1,
+        page_size: 100,
+      })
+    })
+
+    expect(
+      within(screen.getByLabelText('Assigned user')).getByRole(
+        'option',
+        { name: 'Jane Smith' },
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('filters tasks by status and priority', async () => {
+    renderTasksPage('EMPLOYEE')
+
+    await screen.findByText('Complete employee orientation')
+
+    fireEvent.change(screen.getByLabelText('Status'), {
+      target: { value: 'IN_PROGRESS' },
+    })
+
+    await waitFor(() => {
+      expect(getTasks).toHaveBeenLastCalledWith({
+        page: 1,
+        page_size: 20,
+        status: 'IN_PROGRESS',
+      })
+    })
+
+    fireEvent.change(screen.getByLabelText('Priority'), {
+      target: { value: 'HIGH' },
+    })
+
+    await waitFor(() => {
+      expect(getTasks).toHaveBeenLastCalledWith({
+        page: 1,
+        page_size: 20,
+        status: 'IN_PROGRESS',
+        priority: 'HIGH',
+      })
+    })
+  })
+
+  it('filters tasks by assigned employee', async () => {
+    renderTasksPage('HR_ADMIN')
+
+    await screen.findByText('Complete employee orientation')
+
+    fireEvent.change(screen.getByLabelText('Assigned user'), {
+      target: { value: '12' },
+    })
+
+    await waitFor(() => {
+      expect(getTasks).toHaveBeenLastCalledWith({
+        page: 1,
+        page_size: 20,
+        assigned_to: 12,
+      })
+    })
+  })
+
+  it('allows HR administrators to assign tasks', async () => {
+    renderTasksPage('HR_ADMIN')
+
+    await screen.findByText('Complete employee orientation')
+
+    fireEvent.change(
+      screen.getByRole('combobox', {
+        name: 'Assign Complete employee orientation',
+      }),
+      {
+        target: { value: '15' },
+      },
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Assign' }))
+
+    await waitFor(() => {
+      expect(assignTask).toHaveBeenCalledWith(task.id, 15)
+    })
+  })
+
+  it('does not allow employees to assign tasks', async () => {
+    renderTasksPage('EMPLOYEE')
+
+    await screen.findByText('Complete employee orientation')
+
+    expect(
+      screen.queryByRole('combobox', {
+        name: 'Assign Complete employee orientation',
+      }),
+    ).not.toBeInTheDocument()
+
+    expect(assignTask).not.toHaveBeenCalled()
+    expect(getEmployees).not.toHaveBeenCalled()
   })
 })
