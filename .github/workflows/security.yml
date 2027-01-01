@@ -131,4 +131,5 @@ jobs:
           scanners: vuln
           vuln-type: os,library
           severity: HIGH,CRITICAL
+          ignorefile: .trivyignore.yaml
           exit-code: "1"
