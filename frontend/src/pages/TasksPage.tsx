@@ -43,11 +43,23 @@ function formatLabel(value: string) {
 function formatDate(value: string | null) {
   if (!value) return '—'
 
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+
+  if (dateOnlyMatch) {
+    const [, year, month, day] = dateOnlyMatch
+
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'UTC',
+    }).format(
+      new Date(Date.UTC(Number(year), Number(month) - 1, Number(day))),
+    )
+  }
+
   const date = new Date(value)
 
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleDateString()
+    : date.toLocaleDateString('en-US')
 }
 
 function getPriorityClass(priority: string) {
@@ -155,7 +167,7 @@ export default function TasksPage() {
       render: (task) => (
         <div className="min-w-40">
           <Link
-            to={`/tasks/${task.id}`}
+            to={`/onboarding/tasks/${task.id}`}
             className="font-medium text-blue-700 hover:underline"
           >
             {task.title}

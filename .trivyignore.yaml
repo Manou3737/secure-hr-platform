@@ -1,0 +1,9 @@
+vulnerabilities:
+  - id: CVE-2023-45853
+    purls:
+      - pkg:deb/debian/zlib1g
+    expired_at: 2027-04-01
+    statement: >-
+      Debian Bookworm's zlib1g package does not include MiniZip.
+      The vulnerable MiniZip component is not present in this container image.
+      Reassess this exception before expiration.

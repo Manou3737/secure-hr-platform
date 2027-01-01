@@ -152,7 +152,7 @@ describe('TasksPage', () => {
       screen.getByRole('cell', { name: 'High' }),
     ).toBeInTheDocument()
     expect(screen.getByText('Jane Smith')).toBeInTheDocument()
-    expect(screen.getByText('11/30/2026')).toBeInTheDocument()
+    expect(screen.getByText('12/1/2026')).toBeInTheDocument()
 
     expect(getTasks).toHaveBeenCalledWith({
       page: 1,
@@ -169,7 +169,7 @@ describe('TasksPage', () => {
 
     expect(taskLink).toHaveAttribute(
       'href',
-      `/tasks/${task.id}`,
+      `/onboarding/tasks/${task.id}`,
     )
   })
 

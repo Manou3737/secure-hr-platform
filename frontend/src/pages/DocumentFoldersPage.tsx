@@ -12,6 +12,7 @@ import {
 } from '../api/documentFolderService'
 
 import { getDocuments } from '../api/documentService'
+const EMPTY_FOLDERS: DocumentFolder[] = []
 
 function formatDate(value: string) {
   const date = new Date(value)
@@ -54,7 +55,10 @@ export default function DocumentFoldersPage() {
     enabled: user !== null && selectedFolderId !== null,
   })
 
-  const folders = foldersQuery.data?.results ?? []
+  const folders = useMemo(
+    () => foldersQuery.data?.results ?? EMPTY_FOLDERS,
+    [foldersQuery.data?.results],
+  )
 
   const selectedFolder = folders.find(
     (folder) => folder.id === selectedFolderId,
