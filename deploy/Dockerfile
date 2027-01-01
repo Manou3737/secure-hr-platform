@@ -1,5 +1,4 @@
-
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
@@ -24,20 +23,24 @@ COPY deploy/retention_scheduler.py /app/retention_scheduler.py
 COPY deploy/notification_scheduler.py /app/notification_scheduler.py
 COPY deploy/antivirus_scheduler.py /app/antivirus_scheduler.py
 
-# Créer les répertoires nécessaires
-RUN mkdir -p /app/logs /app/staticfiles
+# Créer l'utilisateur non privilégié
+RUN addgroup --system django \
+    && adduser --system --ingroup django django
+
+# Créer les répertoires et sécuriser le stockage privé
+RUN mkdir -p /app/logs /app/staticfiles /app/private_hr_documents \
+    && chown -R django:django /app \
+    && chmod 700 /app/private_hr_documents
 
 # Exécuter l'application avec un utilisateur non privilégié
-RUN addgroup --system django \
-    && adduser --system --ingroup django django \
-    && chown -R django:django /app
-
 USER django
 
 EXPOSE 8000
+
 HEALTHCHECK --interval=30s \
     --timeout=5s \
     --start-period=30s \
     --retries=3 \
     CMD ["python", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 8000), timeout=3); s.close()"]
+
 CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "3"]
