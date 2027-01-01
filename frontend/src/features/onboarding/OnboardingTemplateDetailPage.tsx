@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   useMutation,
@@ -25,6 +25,7 @@ import {
 import Loading from '../../components/ui/Loading'
 import ErrorMessage from '../../components/ui/ErrorMessage'
 
+
 const ACTIVITY_TYPES: ActivityType[] = [
   'TASK',
   'DOCUMENT',
@@ -34,15 +35,73 @@ const ACTIVITY_TYPES: ActivityType[] = [
 
 export default function OnboardingTemplateDetailPage() {
   const { id } = useParams<{ id: string }>()
+
+  const templateQuery = useQuery({
+    queryKey: ['onboarding-template', id],
+    queryFn: () => getTemplateById(id!),
+    enabled: Boolean(id),
+  })
+
+  if (!id) {
+    return <ErrorMessage message="Invalid onboarding template ID." />
+  }
+
+  if (templateQuery.isLoading) {
+    return <Loading message="Loading onboarding template..." />
+  }
+
+  if (templateQuery.isError || !templateQuery.data) {
+    return (
+      <div className="space-y-3">
+        <ErrorMessage message="Unable to load this onboarding template." />
+        <button
+          type="button"
+          onClick={() => templateQuery.refetch()}
+          className="text-sm font-semibold text-blue-700 underline"
+        >
+          Try again
+        </button>
+        <Link
+          to="/onboarding/templates"
+          className="block text-sm text-blue-700 underline"
+        >
+          Back to templates
+        </Link>
+      </div>
+    )
+  }
+
+  return (
+    <OnboardingTemplateEditor
+      key={templateQuery.data.id}
+      id={id}
+      template={templateQuery.data}
+    />
+  )
+}
+
+type Template = NonNullable<
+  Awaited<ReturnType<typeof getTemplateById>>
+>
+
+function OnboardingTemplateEditor({
+  id,
+  template,
+}: {
+  id: string
+  template: Template
+}) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
+  const [name, setName] = useState(template.name)
+  const [description, setDescription] = useState(template.description)
 
   const [phaseName, setPhaseName] = useState('')
   const [phaseDescription, setPhaseDescription] = useState('')
-  const [phaseOrder, setPhaseOrder] = useState(1)
+  const [phaseOrder, setPhaseOrder] = useState(
+    (template.phases?.length ?? 0) + 1,
+  )
   const [editingPhaseId, setEditingPhaseId] = useState<string | null>(null)
 
   const [activityPhaseId, setActivityPhaseId] = useState('')
@@ -54,22 +113,7 @@ export default function OnboardingTemplateDetailPage() {
   const [activityDueDays, setActivityDueDays] = useState(7)
   const [editingActivityId, setEditingActivityId] = useState<string | null>(null)
 
-  const templateQuery = useQuery({
-    queryKey: ['onboarding-template', id],
-    queryFn: () => getTemplateById(id!),
-    enabled: Boolean(id),
-  })
-
-  const template = templateQuery.data
-  const isDraft = template?.status === 'DRAFT'
-
-  useEffect(() => {
-    if (template) {
-      setName(template.name)
-      setDescription(template.description)
-      setPhaseOrder((template.phases?.length ?? 0) + 1)
-    }
-  }, [template])
+  const isDraft = template.status === 'DRAFT'
 
   async function refreshTemplate() {
     await queryClient.invalidateQueries({
@@ -81,12 +125,12 @@ export default function OnboardingTemplateDetailPage() {
   }
 
   const templateMutation = useMutation({
-    mutationFn: () => updateTemplate(id!, { name, description }),
+    mutationFn: () => updateTemplate(id, { name, description }),
     onSuccess: refreshTemplate,
   })
 
   const publishMutation = useMutation({
-    mutationFn: () => publishTemplate(id!),
+    mutationFn: () => publishTemplate(id),
     onSuccess: refreshTemplate,
   })
 
@@ -101,7 +145,7 @@ export default function OnboardingTemplateDetailPage() {
       }
 
       return createPhase({
-        template: id!,
+        template: id,
         name: phaseName,
         description: phaseDescription,
         order: phaseOrder,
@@ -110,7 +154,7 @@ export default function OnboardingTemplateDetailPage() {
     onSuccess: async () => {
       setPhaseName('')
       setPhaseDescription('')
-      setPhaseOrder((template?.phases?.length ?? 0) + 2)
+      setPhaseOrder((template.phases?.length ?? 0) + 2)
       setEditingPhaseId(null)
       await refreshTemplate()
     },
@@ -158,7 +202,7 @@ export default function OnboardingTemplateDetailPage() {
   function resetPhaseForm() {
     setPhaseName('')
     setPhaseDescription('')
-    setPhaseOrder((template?.phases?.length ?? 0) + 1)
+    setPhaseOrder((template.phases?.length ?? 0) + 1)
     setEditingPhaseId(null)
   }
 
@@ -208,32 +252,6 @@ export default function OnboardingTemplateDetailPage() {
     if (window.confirm(`Delete activity "${activity.name}"?`)) {
       activityDeleteMutation.mutate(activity.id)
     }
-  }
-
-  if (!id) {
-    return <ErrorMessage message="Invalid onboarding template ID." />
-  }
-
-  if (templateQuery.isLoading) {
-    return <Loading message="Loading onboarding template..." />
-  }
-
-  if (templateQuery.isError || !template) {
-    return (
-      <div className="space-y-3">
-        <ErrorMessage message="Unable to load this onboarding template." />
-        <button
-          type="button"
-          onClick={() => templateQuery.refetch()}
-          className="text-sm font-semibold text-blue-700 underline"
-        >
-          Try again
-        </button>
-        <Link to="/onboarding/templates" className="block text-sm text-blue-700 underline">
-          Back to templates
-        </Link>
-      </div>
-    )
   }
 
   return (
@@ -298,7 +316,10 @@ export default function OnboardingTemplateDetailPage() {
           className="space-y-4"
         >
           <div>
-            <label htmlFor="template-name" className="mb-1 block text-sm font-medium text-slate-700">
+            <label
+              htmlFor="template-name"
+              className="mb-1 block text-sm font-medium text-slate-700"
+            >
               Template name
             </label>
             <input
@@ -312,7 +333,10 @@ export default function OnboardingTemplateDetailPage() {
           </div>
 
           <div>
-            <label htmlFor="template-description" className="mb-1 block text-sm font-medium text-slate-700">
+            <label
+              htmlFor="template-description"
+              className="mb-1 block text-sm font-medium text-slate-700"
+            >
               Description
             </label>
             <textarea
@@ -348,7 +372,10 @@ export default function OnboardingTemplateDetailPage() {
         </div>
 
         {template.phases?.map((phase) => (
-          <div key={phase.id} className="space-y-4 rounded-lg border border-slate-200 p-4">
+          <div
+            key={phase.id}
+            className="space-y-4 rounded-lg border border-slate-200 p-4"
+          >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h3 className="font-semibold text-slate-900">
@@ -396,7 +423,9 @@ export default function OnboardingTemplateDetailPage() {
                         {activity.order}. {activity.name}
                       </p>
                       <p className="text-xs text-slate-500">
-                        {activity.activity_type} · {activity.is_required ? 'Required' : 'Optional'} · Due in {activity.default_due_days} days
+                        {activity.activity_type} ·{' '}
+                        {activity.is_required ? 'Required' : 'Optional'} · Due
+                        in {activity.default_due_days} days
                       </p>
                       {activity.description && (
                         <p className="mt-1 text-sm text-slate-600">
@@ -434,16 +463,137 @@ export default function OnboardingTemplateDetailPage() {
             </div>
 
             {isDraft && (
-              <button
-                type="button"
-                onClick={() => {
-                  resetActivityForm()
-                  setActivityPhaseId(phase.id)
-                }}
-                className="text-sm font-semibold text-blue-700 hover:underline"
-              >
-                + Add activity to this phase
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetActivityForm()
+                    setActivityPhaseId(phase.id)
+                  }}
+                  className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800"
+                >
+                  + Add activity to this phase
+                </button>
+
+                {activityPhaseId === phase.id && (
+                  <form
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      activityMutation.mutate()
+                    }}
+                    className="mt-4 space-y-3 rounded-lg border border-dashed border-blue-300 bg-blue-50/40 p-4"
+                  >
+                    <h3 className="font-semibold text-slate-900">
+                      {editingActivityId ? 'Edit activity' : 'Add an activity'}
+                    </h3>
+
+                    <label className="block text-sm font-medium text-slate-700">
+                      Activity name
+                      <input
+                        value={activityName}
+                        onChange={(event) =>
+                          setActivityName(event.target.value)
+                        }
+                        required
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                      />
+                    </label>
+
+                    <label className="block text-sm font-medium text-slate-700">
+                      Description
+                      <textarea
+                        value={activityDescription}
+                        onChange={(event) =>
+                          setActivityDescription(event.target.value)
+                        }
+                        rows={2}
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="block text-sm font-medium text-slate-700">
+                        Activity type
+                        <select
+                          value={activityType}
+                          onChange={(event) =>
+                            setActivityType(event.target.value as ActivityType)
+                          }
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                        >
+                          {ACTIVITY_TYPES.map((type) => (
+                            <option key={type} value={type}>
+                              {type}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="block text-sm font-medium text-slate-700">
+                        Order
+                        <input
+                          type="number"
+                          min="1"
+                          value={activityOrder}
+                          onChange={(event) =>
+                            setActivityOrder(Number(event.target.value))
+                          }
+                          required
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                        />
+                      </label>
+
+                      <label className="block text-sm font-medium text-slate-700">
+                        Default due days
+                        <input
+                          type="number"
+                          min="0"
+                          value={activityDueDays}
+                          onChange={(event) =>
+                            setActivityDueDays(Number(event.target.value))
+                          }
+                          required
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                        />
+                      </label>
+
+                      <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={activityRequired}
+                          onChange={(event) =>
+                            setActivityRequired(event.target.checked)
+                          }
+                          className="rounded border-slate-300"
+                        />
+                        Required activity
+                      </label>
+                    </div>
+
+                    <div className="flex gap-3">
+                      <button
+                        type="submit"
+                        disabled={activityMutation.isPending}
+                        className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                      >
+                        {activityMutation.isPending
+                          ? 'Saving...'
+                          : editingActivityId
+                            ? 'Update activity'
+                            : 'Add activity'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={resetActivityForm}
+                        className="text-sm font-medium text-slate-600 hover:underline"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </>
             )}
           </div>
         ))}
@@ -489,7 +639,9 @@ export default function OnboardingTemplateDetailPage() {
               type="number"
               min="1"
               value={phaseOrder}
-              onChange={(event) => setPhaseOrder(Number(event.target.value))}
+              onChange={(event) =>
+                setPhaseOrder(Number(event.target.value))
+              }
               required
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
@@ -500,7 +652,11 @@ export default function OnboardingTemplateDetailPage() {
                 disabled={phaseMutation.isPending}
                 className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
               >
-                {phaseMutation.isPending ? 'Saving...' : editingPhaseId ? 'Update phase' : 'Add phase'}
+                {phaseMutation.isPending
+                  ? 'Saving...'
+                  : editingPhaseId
+                    ? 'Update phase'
+                    : 'Add phase'}
               </button>
 
               {editingPhaseId && (
@@ -515,112 +671,12 @@ export default function OnboardingTemplateDetailPage() {
             </div>
           </form>
         )}
-
-        {isDraft && activityPhaseId && (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault()
-              activityMutation.mutate()
-            }}
-            className="space-y-3 rounded-lg border border-dashed border-blue-300 bg-blue-50/40 p-4"
-          >
-            <h3 className="font-semibold text-slate-900">
-              {editingActivityId ? 'Edit activity' : 'Add an activity'}
-            </h3>
-
-            <label className="block text-sm font-medium text-slate-700">
-              Activity name
-              <input
-                value={activityName}
-                onChange={(event) => setActivityName(event.target.value)}
-                required
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              />
-            </label>
-
-            <label className="block text-sm font-medium text-slate-700">
-              Description
-              <textarea
-                value={activityDescription}
-                onChange={(event) => setActivityDescription(event.target.value)}
-                rows={2}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              />
-            </label>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block text-sm font-medium text-slate-700">
-                Activity type
-                <select
-                  value={activityType}
-                  onChange={(event) => setActivityType(event.target.value as ActivityType)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                >
-                  {ACTIVITY_TYPES.map((type) => (
-                    <option key={type} value={type}>{type}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block text-sm font-medium text-slate-700">
-                Order
-                <input
-                  type="number"
-                  min="1"
-                  value={activityOrder}
-                  onChange={(event) => setActivityOrder(Number(event.target.value))}
-                  required
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                />
-              </label>
-
-              <label className="block text-sm font-medium text-slate-700">
-                Default due days
-                <input
-                  type="number"
-                  min="0"
-                  value={activityDueDays}
-                  onChange={(event) => setActivityDueDays(Number(event.target.value))}
-                  required
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                />
-              </label>
-
-              <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={activityRequired}
-                  onChange={(event) => setActivityRequired(event.target.checked)}
-                  className="rounded border-slate-300"
-                />
-                Required activity
-              </label>
-            </div>
-
-            <div className="flex gap-3">
-              <button
-                type="submit"
-                disabled={activityMutation.isPending}
-                className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-              >
-                {activityMutation.isPending ? 'Saving...' : editingActivityId ? 'Update activity' : 'Add activity'}
-              </button>
-
-              <button
-                type="button"
-                onClick={resetActivityForm}
-                className="text-sm font-medium text-slate-600 hover:underline"
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        )}
       </section>
 
       {template.status !== 'DRAFT' && (
         <p className="rounded-lg bg-slate-100 p-4 text-sm text-slate-600">
-          This template is {template.status.toLowerCase()}. Its structure is read-only.
+          This template is {template.status.toLowerCase()}. Its structure is
+          read-only.
         </p>
       )}
 
